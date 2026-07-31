@@ -1,0 +1,16 @@
+{
+  "dataset_id": "cache_eval_v1",
+  "evidence_status": "portfolio_reproduction",
+  "entries": [
+    ["fan power connector", "connector fan power", "检查风扇供电与连接器"],
+    ["optical power error", "error optical power", "检查光功率与误码"],
+    ["clock source priority", "priority clock source", "检查时钟源优先级"],
+    ["battery voltage low", "low battery voltage", "检查电池电压"],
+    ["temperature sensor alarm", "alarm sensor temperature", "检查温度传感器"],
+    ["antenna feeder connector", "connector antenna feeder", "检查天馈接头"],
+    ["baseband board status", "status baseband board", "检查基带板状态"],
+    ["radio power calibration", "calibration radio power", "检查射频校准参数"],
+    ["transport port flap", "flap transport port", "检查端口闪断记录"],
+    ["maintenance change record", "record maintenance change", "核对维护变更记录"]
+  ]
+}

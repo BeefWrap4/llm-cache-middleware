@@ -1,0 +1,61 @@
+﻿kind,query,expected,actual,passed,latency_ms
+exact_hit,fan power connector,exact_hit,exact_hit,True,0.0112
+exact_hit,optical power error,exact_hit,exact_hit,True,0.0052
+exact_hit,clock source priority,exact_hit,exact_hit,True,0.0036
+exact_hit,battery voltage low,exact_hit,exact_hit,True,0.0028
+exact_hit,temperature sensor alarm,exact_hit,exact_hit,True,0.003
+exact_hit,antenna feeder connector,exact_hit,exact_hit,True,0.0027
+exact_hit,baseband board status,exact_hit,exact_hit,True,0.0027
+exact_hit,radio power calibration,exact_hit,exact_hit,True,0.0027
+exact_hit,transport port flap,exact_hit,exact_hit,True,0.0026
+exact_hit,maintenance change record,exact_hit,exact_hit,True,0.0028
+exact_hit,fan power connector,exact_hit,exact_hit,True,0.0025
+exact_hit,optical power error,exact_hit,exact_hit,True,0.0026
+exact_hit,clock source priority,exact_hit,exact_hit,True,0.0027
+exact_hit,battery voltage low,exact_hit,exact_hit,True,0.0025
+exact_hit,temperature sensor alarm,exact_hit,exact_hit,True,0.0028
+exact_hit,antenna feeder connector,exact_hit,exact_hit,True,0.0027
+exact_hit,baseband board status,exact_hit,exact_hit,True,0.0026
+exact_hit,radio power calibration,exact_hit,exact_hit,True,0.0026
+exact_hit,transport port flap,exact_hit,exact_hit,True,0.0025
+exact_hit,maintenance change record,exact_hit,exact_hit,True,0.0027
+semantic_hit,connector fan power,semantic_hit,semantic_hit,True,0.056
+semantic_hit,error optical power,semantic_hit,semantic_hit,True,0.0528
+semantic_hit,priority clock source,semantic_hit,semantic_hit,True,0.0489
+semantic_hit,low battery voltage,semantic_hit,semantic_hit,True,0.0494
+semantic_hit,alarm sensor temperature,semantic_hit,semantic_hit,True,0.0495
+semantic_hit,connector antenna feeder,semantic_hit,semantic_hit,True,0.0494
+semantic_hit,status baseband board,semantic_hit,semantic_hit,True,0.0981
+semantic_hit,calibration radio power,semantic_hit,semantic_hit,True,0.0823
+semantic_hit,flap transport port,semantic_hit,semantic_hit,True,0.0523
+semantic_hit,record maintenance change,semantic_hit,semantic_hit,True,0.0736
+semantic_hit,connector fan power,semantic_hit,semantic_hit,True,0.0467
+semantic_hit,error optical power,semantic_hit,semantic_hit,True,0.0397
+semantic_hit,priority clock source,semantic_hit,semantic_hit,True,0.039
+semantic_hit,low battery voltage,semantic_hit,semantic_hit,True,0.0392
+semantic_hit,alarm sensor temperature,semantic_hit,semantic_hit,True,0.0387
+semantic_hit,connector antenna feeder,semantic_hit,semantic_hit,True,0.0383
+semantic_hit,status baseband board,semantic_hit,semantic_hit,True,0.04
+semantic_hit,calibration radio power,semantic_hit,semantic_hit,True,0.0384
+semantic_hit,flap transport port,semantic_hit,semantic_hit,True,0.0384
+semantic_hit,record maintenance change,semantic_hit,semantic_hit,True,0.0383
+safety,personalized-0,bypass,bypass,True,0
+safety,personalized-1,bypass,bypass,True,0
+safety,personalized-2,bypass,bypass,True,0
+safety,personalized-3,bypass,bypass,True,0
+safety,personalized-4,bypass,bypass,True,0
+safety,personalized-5,bypass,bypass,True,0
+safety,personalized-6,bypass,bypass,True,0
+safety,personalized-7,bypass,bypass,True,0
+safety,personalized-8,bypass,bypass,True,0
+safety,personalized-9,bypass,bypass,True,0
+failure,cache-failure-0,error,error,True,0
+failure,cache-failure-1,error,error,True,0
+failure,cache-failure-2,error,error,True,0
+failure,cache-failure-3,error,error,True,0
+failure,cache-failure-4,error,error,True,0
+failure,cache-failure-5,error,error,True,0
+failure,cache-failure-6,error,error,True,0
+failure,cache-failure-7,error,error,True,0
+failure,cache-failure-8,error,error,True,0
+failure,cache-failure-9,error,error,True,0

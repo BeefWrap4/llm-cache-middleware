@@ -1,0 +1,29 @@
+services:
+  backend:
+    build: {context: ., dockerfile: backend/Dockerfile}
+    ports: ["8102:8102"]
+    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8102/health/ready')"], interval: 10s, timeout: 3s, retries: 5}
+  frontend:
+    build: ./frontend
+    ports: ["3102:80"]
+    depends_on: {backend: {condition: service_healthy}}
+  redis-cache:
+    image: redis:8.8-alpine@sha256:8096655e437712b07503796fb64d81359256cfcff0ab29d95a7da72863786efb
+    profiles: ["enterprise"]
+    command: ["redis-server", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 10s, timeout: 3s, retries: 10}
+  redis-state:
+    image: redis:8.8-alpine@sha256:8096655e437712b07503796fb64d81359256cfcff0ab29d95a7da72863786efb
+    profiles: ["enterprise"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: ["cache-state:/data"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 10s, timeout: 3s, retries: 10}
+  postgres:
+    image: postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+    profiles: ["enterprise"]
+    environment: {POSTGRES_PASSWORD: cache, POSTGRES_DB: cache}
+    volumes: ["cache-postgres:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d cache"], interval: 10s, timeout: 5s, retries: 10}
+volumes:
+  cache-state: {}
+  cache-postgres: {}

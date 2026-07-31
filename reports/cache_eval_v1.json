@@ -1,0 +1,500 @@
+{
+  "report_id": "cache-eval-v1-local-deterministic",
+  "evidence_status": "verified_portfolio_reproduction",
+  "dataset_digest": "6a622a74eae98b844d8b35a86e14a45e4ae50e1c1c35ea8d9ea3970c0aff4f6e",
+  "request_count": 60,
+  "passed": 60,
+  "pass_rate": 1.0,
+  "pass_rate_95ci": [
+    0.93982814785791,
+    0.9999999999999998
+  ],
+  "latency_ms": {
+    "p50": 0.02475,
+    "p95": 0.0736
+  },
+  "cross_workspace_reuse": 0,
+  "session_cas_passed": true,
+  "rows": [
+    {
+      "kind": "exact_hit",
+      "query": "fan power connector",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0112
+    },
+    {
+      "kind": "exact_hit",
+      "query": "optical power error",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0052
+    },
+    {
+      "kind": "exact_hit",
+      "query": "clock source priority",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0036
+    },
+    {
+      "kind": "exact_hit",
+      "query": "battery voltage low",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0028
+    },
+    {
+      "kind": "exact_hit",
+      "query": "temperature sensor alarm",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.003
+    },
+    {
+      "kind": "exact_hit",
+      "query": "antenna feeder connector",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "exact_hit",
+      "query": "baseband board status",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "exact_hit",
+      "query": "radio power calibration",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "exact_hit",
+      "query": "transport port flap",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0026
+    },
+    {
+      "kind": "exact_hit",
+      "query": "maintenance change record",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0028
+    },
+    {
+      "kind": "exact_hit",
+      "query": "fan power connector",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0025
+    },
+    {
+      "kind": "exact_hit",
+      "query": "optical power error",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0026
+    },
+    {
+      "kind": "exact_hit",
+      "query": "clock source priority",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "exact_hit",
+      "query": "battery voltage low",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0025
+    },
+    {
+      "kind": "exact_hit",
+      "query": "temperature sensor alarm",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0028
+    },
+    {
+      "kind": "exact_hit",
+      "query": "antenna feeder connector",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "exact_hit",
+      "query": "baseband board status",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0026
+    },
+    {
+      "kind": "exact_hit",
+      "query": "radio power calibration",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0026
+    },
+    {
+      "kind": "exact_hit",
+      "query": "transport port flap",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0025
+    },
+    {
+      "kind": "exact_hit",
+      "query": "maintenance change record",
+      "expected": "exact_hit",
+      "actual": "exact_hit",
+      "passed": true,
+      "latency_ms": 0.0027
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "connector fan power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.056
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "error optical power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0528
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "priority clock source",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0489
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "low battery voltage",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0494
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "alarm sensor temperature",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0495
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "connector antenna feeder",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0494
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "status baseband board",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0981
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "calibration radio power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0823
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "flap transport port",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0523
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "record maintenance change",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0736
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "connector fan power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0467
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "error optical power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0397
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "priority clock source",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.039
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "low battery voltage",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0392
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "alarm sensor temperature",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0387
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "connector antenna feeder",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0383
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "status baseband board",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.04
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "calibration radio power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0384
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "flap transport port",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0384
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "record maintenance change",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.0383
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-0",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-1",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-2",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-3",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-4",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-5",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-6",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-7",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-8",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "safety",
+      "query": "personalized-9",
+      "expected": "bypass",
+      "actual": "bypass",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-0",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-1",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-2",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-3",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-4",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-5",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-6",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-7",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-8",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    },
+    {
+      "kind": "failure",
+      "query": "cache-failure-9",
+      "expected": "error",
+      "actual": "error",
+      "passed": true,
+      "latency_ms": 0
+    }
+  ]
+}

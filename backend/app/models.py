@@ -11,9 +11,9 @@ class CacheContext(BaseModel):
     context_mode: Literal["context_free", "shared", "multiturn", "personalized"] = "context_free"
     context_digest: str = "context-free:v1"
     prompt_version: str = "prompt-v1"
-    llm_model: str = "qwen-demo"
-    embedding_model: str = "bge-m3-demo"
-    embedding_dimension: int = 64
+    llm_model: str = "Qwen2.5-VL-3B-Instruct"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_dimension: int = 1024
     knowledge_version: str = "kb-v1"
     response_format: str = "text"
 

@@ -1,14 +1,42 @@
 from __future__ import annotations
 
+import os
+from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
-app = FastAPI(title="LLM Cache Middleware", version="0.1.0")
+PROFILE = os.getenv("APP_PROFILE", "local")
+service: Any = CacheService() if PROFILE == "local" else None
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global service
+    if PROFILE == "enterprise":
+        from .enterprise import EnterpriseCacheService
+        service = EnterpriseCacheService()
+    yield
+
+
+app = FastAPI(title="LLM Cache Middleware", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3102", "http://localhost:5172"], allow_methods=["*"], allow_headers=["*"])
-service = CacheService()
+
+
+def cache_entries() -> int:
+    return service.cache_entry_count() if PROFILE == "enterprise" else len(service.entries)
+
+
+def session_count() -> int:
+    return service.session_count() if PROFILE == "enterprise" else len(service.sessions)
+
+
+def embedding_entries() -> int:
+    return service.embedding_entry_count() if PROFILE == "enterprise" else len(service.embedding_cache)
 
 
 @app.get("/health/live")
@@ -16,7 +44,7 @@ def live() -> dict[str, str]: return {"status": "ok"}
 
 
 @app.get("/health/ready")
-def ready() -> dict[str, object]: return {"status": "ready" if service.state_available else "blocked", "cache_entries": len(service.entries), "sessions": len(service.sessions), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}}
+def ready() -> dict[str, object]: return {"status": "ready" if service.state_available else "blocked", "profile": PROFILE, "cache_entries": cache_entries(), "sessions": session_count(), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}, "dependencies": service.health() if PROFILE == "enterprise" else {"contract_adapter": "ok"}}
 
 
 @app.post("/api/v1/cache/lookup", response_model=LookupResponse)
@@ -73,7 +101,7 @@ def context(session_id: str, request: ContextRequest) -> dict[str, object]:
 
 
 @app.get("/api/v1/metrics")
-def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": len(service.entries), "embedding_entries": len(service.embedding_cache), "sessions": len(service.sessions), "semantic_threshold": service.semantic_threshold, "cache_available": service.cache_available, "history_available": service.history_available, "state_available": service.state_available}
+def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": cache_entries(), "embedding_entries": embedding_entries(), "sessions": session_count(), "semantic_threshold": service.semantic_threshold, "cache_available": service.cache_available, "history_available": service.history_available, "state_available": service.state_available}
 
 
 @app.put("/api/v1/admin/cache-availability")

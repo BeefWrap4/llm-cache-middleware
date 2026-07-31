@@ -30,7 +30,25 @@ if ($Enterprise) {
     if ($LASTEXITCODE -ne 0) { throw "State Redis health check failed" }
     $postgres = (docker compose exec -T postgres pg_isready -U postgres -d cache).Trim()
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL health check failed" }
-    $result.enterprise = [ordered]@{ cache_redis = $cacheRedis; state_redis = $stateRedis; postgres = $postgres }
+    $indexes = @(docker compose exec -T redis-cache redis-cli FT._LIST | Where-Object { $_ })
+    if ($health.profile -ne "enterprise" -or $health.dependencies.redisvl -ne "ok" -or
+        $indexes -notcontains "llm-semantic-cache") {
+        throw "RedisVL enterprise Adapter validation failed"
+    }
+    $session = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/sessions" `
+        -ContentType "application/json" `
+        -Body (@{ app_id = "deployment-check"; workspace_id = "demo"; owner_subject = "deployment-verifier" } | ConvertTo-Json)
+    $message = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/sessions/$($session.session_id)/messages" `
+        -ContentType "application/json" `
+        -Body (@{ owner_subject = "deployment-verifier"; message_id = "msg-1"; role = "user"; content = "deployment check"; expected_last_seq = 0 } | ConvertTo-Json)
+    if ($message.last_seq -ne 1) { throw "PostgreSQL session validation failed" }
+    $result.enterprise = [ordered]@{
+        cache_redis = $cacheRedis
+        state_redis = $stateRedis
+        postgres = $postgres
+        redisvl_index = "llm-semantic-cache"
+        session_last_seq = $message.last_seq
+    }
 }
 
 $result | ConvertTo-Json -Depth 4

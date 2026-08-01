@@ -132,9 +132,16 @@ class EnterpriseCacheService:
             raise ValueError("CACHE_WRITE_NOT_SHAREABLE")
         key = fingerprint(request.query, request.context)
         idempotency = f"cache:write-id:{request.idempotency_key}"
-        previous = self.cache_redis.get(idempotency)
-        if previous:
-            return previous
+        request_digest = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
+        previous_raw = self.cache_redis.get(idempotency)
+        if previous_raw:
+            try:
+                previous = json.loads(previous_raw)
+            except json.JSONDecodeError:
+                previous = {"fingerprint": previous_raw, "request_digest": None}
+            if previous["fingerprint"] != key or (previous.get("request_digest") and previous["request_digest"] != request_digest):
+                raise ValueError("IDEMPOTENCY_CONFLICT")
+            return key
         vector = self._embedding(request.query, request.context)
         semantic_id = self.semantic.store(
             prompt=request.query,
@@ -150,7 +157,7 @@ class EnterpriseCacheService:
         )
         payload = json.dumps({"answer": request.answer, "semantic_id": semantic_id}, ensure_ascii=False)
         self.cache_redis.setex(f"cache:exact:{key}", request.ttl_seconds, payload)
-        self.cache_redis.setex(idempotency, request.ttl_seconds, key)
+        self.cache_redis.setex(idempotency, request.ttl_seconds, json.dumps({"fingerprint": key, "request_digest": request_digest}))
         version_set = f"cache:version:{request.context.app_id}:{request.context.knowledge_version}"
         self.cache_redis.sadd(version_set, f"cache:exact:{key}", semantic_id)
         self.cache_redis.expire(version_set, max(request.ttl_seconds, 86_400))

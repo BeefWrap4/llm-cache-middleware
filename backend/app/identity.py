@@ -36,6 +36,7 @@ class EnterpriseIdentityClient:
         self.audience = os.environ["IDENTITY_AUDIENCE"]
         self.client_id = os.environ["IAM_CLIENT_ID"]
         self.client_secret = os.environ["IAM_CLIENT_SECRET"]
+        self._async_client: httpx.AsyncClient | None = None
 
     def demo_session(self, username: str = "demo-user", password: str = "demo-password") -> dict[str, Any]:
         try:
@@ -55,16 +56,17 @@ class EnterpriseIdentityClient:
             raise IdentityError(401, "IDENTITY_CONTEXT_MISSING")
         token = authorization.removeprefix("Bearer ").strip()
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.post(
-                    f"{self.base_url}/iam/v1/introspect",
-                    json={
-                        "token": token,
-                        "audience": self.audience,
-                        "client_id": self.client_id,
-                        "client_secret": self.client_secret,
-                    },
-                )
+            if self._async_client is None:
+                self._async_client = httpx.AsyncClient(timeout=10.0)
+            response = await self._async_client.post(
+                f"{self.base_url}/iam/v1/introspect",
+                json={
+                    "token": token,
+                    "audience": self.audience,
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                },
+            )
         except httpx.HTTPError as error:
             raise IdentityError(503, "IAM_UNAVAILABLE", retryable=True) from error
         if response.status_code != 200:
@@ -86,6 +88,11 @@ class EnterpriseIdentityClient:
         except (KeyError, TypeError, ValueError) as error:
             raise IdentityError(503, "IAM_CLAIMS_INVALID") from error
 
+    async def aclose(self) -> None:
+        if self._async_client is not None:
+            await self._async_client.aclose()
+            self._async_client = None
+
     def health(self) -> dict[str, Any]:
         try:
             response = httpx.get(f"{self.base_url}/health/ready", timeout=5.0)
@@ -94,4 +101,3 @@ class EnterpriseIdentityClient:
             return {"status": body["status"], "stub": body.get("stub", False), "dataset_version": body.get("dataset_version")}
         except (httpx.HTTPError, KeyError, ValueError) as error:
             return {"status": "unavailable", "stub": True, "error": type(error).__name__}
-

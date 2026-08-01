@@ -23,7 +23,11 @@ async def lifespan(_: FastAPI):
     if PROFILE == "enterprise":
         from .enterprise import EnterpriseCacheService
         service = EnterpriseCacheService()
-    yield
+    try:
+        yield
+    finally:
+        if identity_client is not None:
+            await identity_client.aclose()
 
 
 app = FastAPI(title="LLM Cache Middleware", version="0.2.0", lifespan=lifespan)

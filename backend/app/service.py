@@ -71,7 +71,7 @@ class CacheService:
     def __init__(self) -> None:
         self.entries: dict[str, CacheEntry] = {}
         self.embedding_cache: dict[str, tuple[float, ...]] = {}
-        self.write_ids: dict[str, str] = {}
+        self.write_ids: dict[str, tuple[str, str]] = {}
         self.invalidation_events: set[str] = set()
         self.sessions: dict[str, Session] = {}
         self.lock = threading.RLock()
@@ -136,10 +136,13 @@ class CacheService:
         if not self._semantic_allowed(request.context):
             raise ValueError("CACHE_WRITE_NOT_SHAREABLE")
         key = fingerprint(request.query, request.context)
+        request_digest = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
         with self.lock:
             previous = self.write_ids.get(request.idempotency_key)
             if previous:
-                return previous
+                if previous[1] != request_digest:
+                    raise ValueError("IDEMPOTENCY_CONFLICT")
+                return previous[0]
             self.entries[key] = CacheEntry(
                 query=request.query,
                 answer=request.answer,
@@ -148,7 +151,7 @@ class CacheService:
                 vector=self._embedding(request.query, request.context),
                 expires_at=time.time() + request.ttl_seconds,
             )
-            self.write_ids[request.idempotency_key] = key
+            self.write_ids[request.idempotency_key] = (key, request_digest)
             self.metrics["writes"] += 1
         return key
 

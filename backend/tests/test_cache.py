@@ -77,3 +77,14 @@ def test_invalidation_event_is_idempotent_and_openapi_is_valid() -> None:
     assert client.post('/api/v1/cache/invalidate',json=request).json()["invalidated"]==1
     assert client.post('/api/v1/cache/invalidate',json=request).json()["invalidated"]==0
     assert "/api/v1/cache/lookup" in client.get('/openapi.json').json()["paths"]
+
+
+def test_write_idempotency_rejects_payload_reuse() -> None:
+    service.entries.clear();service.write_ids.clear();service.cache_available=True
+    payload={"query":"idempotent fan","answer":"answer one","idempotency_key":"same-write-key"}
+    first=client.post('/api/v1/cache/write',json=payload)
+    replay=client.post('/api/v1/cache/write',json=payload)
+    conflict=client.post('/api/v1/cache/write',json={**payload,"answer":"answer changed"})
+    assert first.status_code==202 and replay.status_code==202
+    assert first.json()["fingerprint"]==replay.json()["fingerprint"]
+    assert conflict.status_code==409

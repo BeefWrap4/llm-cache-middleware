@@ -8,6 +8,7 @@
 - `GET http://localhost:3102/`：HTTP 200。
 - `GET /health/ready`：`ready`，profile 为 `enterprise`；RedisVL、State Redis、PostgreSQL 与模型网关均通过依赖检查。
 - `POST /api/v1/cache/write`：HTTP 202；随后 lookup 返回 `exact_hit`。
+- IAM 协议桩：Token claims 派生 workspace、subject scope 和 Session owner；请求体主体被忽略，workspace 篡改返回 403，guest scope 查询为 `miss`，未认证访问返回 401。
 - 浏览器检查：精确命中、缓存故障注入和恢复操作可用；控制台无错误；390 px 视口无横向溢出。
 
 ## 企业 Adapter 验证
@@ -26,4 +27,4 @@ docker compose up -d --build
 powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterprise
 ```
 
-> 本轮已使用固定 revision、SHA256 校验通过的真实 BGE-M3。相似度只对应两组验收近义句，用于证明 RedisVL 与模型网关链路正确；它不是业务命中率、生产负载或成本收益结论。
+> 本轮已使用固定 revision、SHA256 校验通过的真实 BGE-M3 和本地 IAM 协议桩。相似度只对应两组验收近义句；IAM 桩只证明身份派生和隔离逻辑，不代表真实企业 SSO、生产负载或成本收益结论。

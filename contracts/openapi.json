@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LLM Cache Middleware",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/health/live": {
@@ -40,6 +40,26 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Ready Health Ready Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/demo-session": {
+      "post": {
+        "summary": "Demo Session",
+        "operationId": "demo_session_api_v1_auth_demo_session_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Demo Session Api V1 Auth Demo Session Post"
                 }
               }
             }
@@ -610,17 +630,17 @@
           "llm_model": {
             "type": "string",
             "title": "Llm Model",
-            "default": "qwen-demo"
+            "default": "Qwen2.5-VL-3B-Instruct"
           },
           "embedding_model": {
             "type": "string",
             "title": "Embedding Model",
-            "default": "bge-m3-demo"
+            "default": "BAAI/bge-m3"
           },
           "embedding_dimension": {
             "type": "integer",
             "title": "Embedding Dimension",
-            "default": 64
+            "default": 1024
           },
           "knowledge_version": {
             "type": "string",

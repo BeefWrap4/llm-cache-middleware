@@ -8,6 +8,11 @@ services:
       POSTGRES_DSN: postgresql://postgres:cache@postgres:5432/cache
       MODEL_GATEWAY_URL: http://host.docker.internal:8201
       SEMANTIC_SIMILARITY_THRESHOLD: "0.82"
+      IAM_URL: http://host.docker.internal:8400
+      IDENTITY_AUDIENCE: cache
+      IDENTITY_DEMO_LOGIN: "1"
+      IAM_CLIENT_ID: cache-backend
+      IAM_CLIENT_SECRET: cache-stub-secret
     extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["8102:8102"]
     depends_on:

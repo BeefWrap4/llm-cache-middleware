@@ -10,8 +10,8 @@
     0.9999999999999998
   ],
   "latency_ms": {
-    "p50": 0.2126,
-    "p95": 0.5226
+    "p50": 0.21480000000000002,
+    "p95": 0.6158
   },
   "cross_workspace_reuse": 0,
   "session_cas_passed": true,
@@ -30,7 +30,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0051
+      "latency_ms": 0.0052
     },
     {
       "kind": "exact_hit",
@@ -46,7 +46,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0028
+      "latency_ms": 0.0026
     },
     {
       "kind": "exact_hit",
@@ -62,7 +62,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0028
     },
     {
       "kind": "exact_hit",
@@ -70,7 +70,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0025
+      "latency_ms": 0.0027
     },
     {
       "kind": "exact_hit",
@@ -86,7 +86,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0027
+      "latency_ms": 0.0025
     },
     {
       "kind": "exact_hit",
@@ -94,7 +94,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0025
     },
     {
       "kind": "exact_hit",
@@ -110,7 +110,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0027
     },
     {
       "kind": "exact_hit",
@@ -118,7 +118,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0027
     },
     {
       "kind": "exact_hit",
@@ -126,7 +126,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0025
+      "latency_ms": 0.0026
     },
     {
       "kind": "exact_hit",
@@ -134,7 +134,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0029
+      "latency_ms": 0.0026
     },
     {
       "kind": "exact_hit",
@@ -142,7 +142,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0027
     },
     {
       "kind": "exact_hit",
@@ -150,7 +150,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0025
     },
     {
       "kind": "exact_hit",
@@ -158,7 +158,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0025
     },
     {
       "kind": "exact_hit",
@@ -174,7 +174,7 @@
       "expected": "exact_hit",
       "actual": "exact_hit",
       "passed": true,
-      "latency_ms": 0.0026
+      "latency_ms": 0.0024
     },
     {
       "kind": "semantic_hit",
@@ -182,7 +182,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5098
+      "latency_ms": 0.5054
     },
     {
       "kind": "semantic_hit",
@@ -190,7 +190,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5597
+      "latency_ms": 0.5259
     },
     {
       "kind": "semantic_hit",
@@ -198,7 +198,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.6589
+      "latency_ms": 0.7149
     },
     {
       "kind": "semantic_hit",
@@ -206,7 +206,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5108
+      "latency_ms": 0.5162
     },
     {
       "kind": "semantic_hit",
@@ -214,7 +214,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5226
+      "latency_ms": 0.4946
     },
     {
       "kind": "semantic_hit",
@@ -222,7 +222,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4978
+      "latency_ms": 0.4993
     },
     {
       "kind": "semantic_hit",
@@ -230,7 +230,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5077
+      "latency_ms": 0.4853
     },
     {
       "kind": "semantic_hit",
@@ -238,7 +238,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4988
+      "latency_ms": 0.5043
     },
     {
       "kind": "semantic_hit",
@@ -246,7 +246,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.5037
+      "latency_ms": 0.4942
     },
     {
       "kind": "semantic_hit",
@@ -254,7 +254,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4911
+      "latency_ms": 0.6523
     },
     {
       "kind": "semantic_hit",
@@ -262,7 +262,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4957
+      "latency_ms": 0.512
     },
     {
       "kind": "semantic_hit",
@@ -270,7 +270,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4307
+      "latency_ms": 0.4704
     },
     {
       "kind": "semantic_hit",
@@ -278,7 +278,7 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4269
+      "latency_ms": 0.5456
     },
     {
       "kind": "semantic_hit",
@@ -286,43 +286,11 @@
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.4221
+      "latency_ms": 0.4251
     },
     {
       "kind": "semantic_hit",
       "query": "alarm sensor temperature",
-      "expected": "semantic_hit",
-      "actual": "semantic_hit",
-      "passed": true,
-      "latency_ms": 0.418
-    },
-    {
-      "kind": "semantic_hit",
-      "query": "connector antenna feeder",
-      "expected": "semantic_hit",
-      "actual": "semantic_hit",
-      "passed": true,
-      "latency_ms": 0.4122
-    },
-    {
-      "kind": "semantic_hit",
-      "query": "status baseband board",
-      "expected": "semantic_hit",
-      "actual": "semantic_hit",
-      "passed": true,
-      "latency_ms": 0.4146
-    },
-    {
-      "kind": "semantic_hit",
-      "query": "calibration radio power",
-      "expected": "semantic_hit",
-      "actual": "semantic_hit",
-      "passed": true,
-      "latency_ms": 0.4242
-    },
-    {
-      "kind": "semantic_hit",
-      "query": "flap transport port",
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
@@ -330,11 +298,43 @@
     },
     {
       "kind": "semantic_hit",
+      "query": "connector antenna feeder",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.4252
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "status baseband board",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.4279
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "calibration radio power",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.5759
+    },
+    {
+      "kind": "semantic_hit",
+      "query": "flap transport port",
+      "expected": "semantic_hit",
+      "actual": "semantic_hit",
+      "passed": true,
+      "latency_ms": 0.6158
+    },
+    {
+      "kind": "semantic_hit",
       "query": "record maintenance change",
       "expected": "semantic_hit",
       "actual": "semantic_hit",
       "passed": true,
-      "latency_ms": 0.426
+      "latency_ms": 0.4744
     },
     {
       "kind": "safety",

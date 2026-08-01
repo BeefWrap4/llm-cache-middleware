@@ -12,6 +12,7 @@
 - 使用独立 summary CAS、业务状态 CAS 和版本失效事件完成会话压缩、状态更新与缓存清理。
 - Cache 故障时 fail-open；History 故障默认 503，仅在调用方显式允许时降级为无状态；State 故障 fail-closed。
 - 企业 profile 将 Cache/Search Redis、State Redis 与 PostgreSQL 物理拆分，并分别配置 LRU、noeviction、AOF 和持久化卷；Embedding 缓存按模型版本隔离。
+- 通过 IAM 协议桩 introspect Bearer Token，从可信 claims 派生 workspace、subject scope、owner 和管理角色；忽略请求体伪造的主体，跨 workspace 返回 403，未认证请求返回 401，IAM 故障时闭锁为 503。演示登录仅在 `IDENTITY_DEMO_LOGIN=1` 时开放。
 
 ## 本地运行与验证
 
@@ -42,6 +43,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterpri
 - 前端生产构建成功，npm 高危审计为 0；精确命中、故障注入与恢复操作通过浏览器检查。
 - Compose 黑盒验证：前端 200、后端 ready、写入 202、查询 `exact_hit`。
 - 企业 Adapter 验证：RedisVL 索引实际创建；精确命中、语义命中、跨工作空间隔离、个性化 bypass、Session CAS、状态持久化和知识版本失效均通过。
+- 身份链路验证：写入时请求体 `subject_scope` 被可信 IAM subject 覆盖；guest Token 不能复用 demo-user 缓存，workspace 篡改返回 403，未认证访问返回 401。
 - 恢复验证：重启后端后精确缓存仍可命中，PostgreSQL Session 与业务状态仍可读取。
 - 真实 BGE-M3 验证：同句返回 `exact_hit`，近义问法返回 `semantic_hit`，两次验收相似度分别为 `0.9824` 与 `0.9907`；跨 workspace 为 `miss`，personalized 为 `bypass`。
 - 真实恢复与失效：重启后端后精确缓存仍为 `exact_hit`；按 app/knowledge version 一次删除精确与语义 2 个条目，随后为 `miss`；PostgreSQL Session、`station_id` 和 context digest 重启后保持一致。
@@ -50,4 +52,4 @@ powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterpri
 
 ## 实现边界
 
-RedisVL v0.24.0 已作为企业 Adapter 接入，版本边界见 [UPSTREAM.md](UPSTREAM.md)。本地测试仍使用确定性内存 Adapter 以保证回归稳定；Compose 企业 profile 使用 RedisVL、双 Redis、PostgreSQL 与真实 BGE-M3。上述近义句仅是功能验收样本，不代表业务命中率、并发性能、企业集群容量或历史节省金额；正式指标仍需冻结线上分层数据与负载参数后单独评测。
+RedisVL v0.24.0 已作为企业 Adapter 接入，版本边界见 [UPSTREAM.md](UPSTREAM.md)。本地测试仍使用确定性内存 Adapter 以保证回归稳定；Compose 企业 profile 使用 RedisVL、双 Redis、PostgreSQL、真实 BGE-M3 与本地 IAM 协议桩。IAM 桩只证明身份派生和隔离逻辑，不代表真实企业 SSO 已接入。上述近义句仅是功能验收样本，不代表业务命中率、并发性能、企业集群容量或历史节省金额。

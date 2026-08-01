@@ -4,14 +4,17 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
 from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
 service: Any = CacheService() if PROFILE == "local" else None
+identity_client = EnterpriseIdentityClient() if PROFILE == "enterprise" and os.getenv("IAM_URL") else None
 
 
 @asynccontextmanager
@@ -25,6 +28,53 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="LLM Cache Middleware", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3102", "http://localhost:5172"], allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def authenticate(request: Request, call_next):
+    protected = request.url.path.startswith("/api/v1/") and request.url.path != "/api/v1/auth/demo-session"
+    if identity_client is not None and protected:
+        try:
+            request.state.identity = await identity_client.verify(request.headers.get("Authorization"))
+        except IdentityError as error:
+            return JSONResponse(
+                status_code=error.status_code,
+                content={"detail": {"code": error.code, "retryable": error.retryable, "identity_source": "iam-stub"}},
+            )
+    return await call_next(request)
+
+
+def trusted_identity(request: Request) -> TrustedIdentity | None:
+    return getattr(request.state, "identity", None)
+
+
+def effective_context(request: Request, context):
+    identity = trusted_identity(request)
+    if identity is None:
+        return context
+    if context.workspace_id != identity.workspace_id:
+        raise HTTPException(403, {"code": "WORKSPACE_FORBIDDEN"})
+    subject_scope = "|".join((
+        f"subject:{identity.subject_id}",
+        "roles:" + ",".join(sorted(identity.roles)),
+        f"clearance:{identity.clearance}",
+    ))
+    return context.model_copy(update={"workspace_id": identity.workspace_id, "subject_scope": subject_scope})
+
+
+def effective_owner(request: Request, owner_subject: str) -> str:
+    identity = trusted_identity(request)
+    if identity is None:
+        return owner_subject
+    if owner_subject != identity.subject_id:
+        raise HTTPException(403, {"code": "OWNER_SUBJECT_FORBIDDEN"})
+    return identity.subject_id
+
+
+def require_role(request: Request, allowed: set[str]) -> None:
+    identity = trusted_identity(request)
+    if identity is not None and not set(identity.roles) & allowed:
+        raise HTTPException(403, {"code": "ROLE_FORBIDDEN", "allowed": sorted(allowed)})
 
 
 def cache_entries() -> int:
@@ -44,30 +94,54 @@ def live() -> dict[str, str]: return {"status": "ok"}
 
 
 @app.get("/health/ready")
-def ready() -> dict[str, object]: return {"status": "ready" if service.state_available else "blocked", "profile": PROFILE, "cache_entries": cache_entries(), "sessions": session_count(), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}, "dependencies": service.health() if PROFILE == "enterprise" else {"contract_adapter": "ok"}}
+def ready() -> dict[str, object]:
+    dependencies = service.health() if PROFILE == "enterprise" else {"contract_adapter": "ok"}
+    if identity_client is not None:
+        dependencies["iam"] = identity_client.health()
+    return {"status": "ready" if service.state_available else "blocked", "profile": PROFILE, "cache_entries": cache_entries(), "sessions": session_count(), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}, "dependencies": dependencies}
+
+
+@app.post("/api/v1/auth/demo-session")
+def demo_session() -> dict[str, Any]:
+    if identity_client is None or os.getenv("IDENTITY_DEMO_LOGIN") != "1":
+        raise HTTPException(404, {"code": "IDENTITY_STUB_DISABLED"})
+    try:
+        return identity_client.demo_session()
+    except IdentityError as error:
+        raise HTTPException(error.status_code, {"code": error.code, "retryable": error.retryable}) from error
 
 
 @app.post("/api/v1/cache/lookup", response_model=LookupResponse)
-def lookup(request: LookupRequest) -> LookupResponse: return service.lookup(request.query, request.context)
+def lookup(request: LookupRequest, http_request: Request) -> LookupResponse:
+    return service.lookup(request.query, effective_context(http_request, request.context))
 
 
 @app.post("/api/v1/cache/write", status_code=202)
-def write(request: WriteRequest) -> dict[str, str]:
-    try: return {"status": "accepted", "fingerprint": service.write(request)}
+def write(request: WriteRequest, http_request: Request) -> dict[str, str]:
+    effective = request.model_copy(update={"context": effective_context(http_request, request.context)})
+    try: return {"status": "accepted", "fingerprint": service.write(effective)}
     except ValueError as error: raise HTTPException(409, str(error)) from error
 
 
 @app.post("/api/v1/cache/invalidate")
-def invalidate(request: InvalidateRequest) -> dict[str, int]: return {"invalidated": service.invalidate(request.app_id, request.knowledge_version, request.event_id)}
+def invalidate(request: InvalidateRequest, http_request: Request) -> dict[str, int]:
+    require_role(http_request, {"ops", "admin"})
+    return {"invalidated": service.invalidate(request.app_id, request.knowledge_version, request.event_id)}
 
 
 @app.post("/api/v1/sessions", status_code=201)
-def create_session(request: SessionCreate) -> dict[str, object]: return vars(service.create_session(request.app_id, request.workspace_id, request.owner_subject))
+def create_session(request: SessionCreate, http_request: Request) -> dict[str, object]:
+    identity = trusted_identity(http_request)
+    if identity is not None and request.workspace_id != identity.workspace_id:
+        raise HTTPException(403, {"code": "WORKSPACE_FORBIDDEN"})
+    owner = effective_owner(http_request, request.owner_subject)
+    return vars(service.create_session(request.app_id, identity.workspace_id if identity else request.workspace_id, owner))
 
 
 @app.post("/api/v1/sessions/{session_id}/messages")
-def append_message(session_id: str, request: MessageAppend) -> dict[str, object]:
-    try: return vars(service.append(session_id, request))
+def append_message(session_id: str, request: MessageAppend, http_request: Request) -> dict[str, object]:
+    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    try: return vars(service.append(session_id, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
     except ConnectionError as error: raise HTTPException(503, str(error)) from error
@@ -75,8 +149,9 @@ def append_message(session_id: str, request: MessageAppend) -> dict[str, object]
 
 
 @app.put("/api/v1/sessions/{session_id}/summary")
-def update_summary(session_id: str, request: SummaryUpdate) -> dict[str, object]:
-    try: return vars(service.update_summary(session_id, request))
+def update_summary(session_id: str, request: SummaryUpdate, http_request: Request) -> dict[str, object]:
+    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    try: return vars(service.update_summary(session_id, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
     except ConnectionError as error: raise HTTPException(503, str(error)) from error
@@ -84,8 +159,9 @@ def update_summary(session_id: str, request: SummaryUpdate) -> dict[str, object]
 
 
 @app.put("/api/v1/sessions/{session_id}/state/{key}")
-def update_state(session_id: str, key: str, request: StateUpdate) -> dict[str, object]:
-    try: return vars(service.update_state(session_id, key, request))
+def update_state(session_id: str, key: str, request: StateUpdate, http_request: Request) -> dict[str, object]:
+    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    try: return vars(service.update_state(session_id, key, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
     except ConnectionError as error: raise HTTPException(503, str(error)) from error
@@ -93,8 +169,9 @@ def update_state(session_id: str, key: str, request: StateUpdate) -> dict[str, o
 
 
 @app.post("/api/v1/sessions/{session_id}/context")
-def context(session_id: str, request: ContextRequest) -> dict[str, object]:
-    try: return service.context(session_id, request)
+def context(session_id: str, request: ContextRequest, http_request: Request) -> dict[str, object]:
+    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    try: return service.context(session_id, effective)
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
     except ConnectionError as error: raise HTTPException(503, str(error)) from error
@@ -105,11 +182,15 @@ def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": 
 
 
 @app.put("/api/v1/admin/cache-availability")
-def availability(available: bool) -> dict[str, bool]: service.cache_available=available; return {"available": available}
+def availability(available: bool, request: Request) -> dict[str, bool]:
+    require_role(request, {"admin"})
+    service.cache_available=available
+    return {"available": available}
 
 
 @app.put("/api/v1/admin/availability")
-def domain_availability(request: AvailabilityUpdate) -> dict[str, bool]:
+def domain_availability(request: AvailabilityUpdate, http_request: Request) -> dict[str, bool]:
+    require_role(http_request, {"admin"})
     if request.cache is not None: service.cache_available = request.cache
     if request.history is not None: service.history_available = request.history
     if request.state is not None: service.state_available = request.state

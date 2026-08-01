@@ -13,7 +13,7 @@
 ## 企业 Adapter 验证
 
 - RedisVL `v0.24.0`：在 Cache Redis 中实际创建 `llm-semantic-cache` Search 索引。
-- 缓存：写入后精确查询为 `exact_hit`；不同查询、相同向量为 `semantic_hit`；不同 workspace 为 `miss`；personalized 上下文为 `bypass`。
+- 缓存：真实 BGE-M3 写入后精确查询为 `exact_hit`；近义问法为 `semantic_hit`，验收脚本相似度 `0.9907`，另一次中文复测为 `0.9824`；不同 workspace 为 `miss`；personalized 上下文为 `bypass`。
 - 会话：PostgreSQL 新建 Session、追加消息和状态更新成功；陈旧 `expected_last_seq` 返回 409 `SESSION_CONFLICT`。
 - 失效：按 app/knowledge version 删除精确与语义条目，随后查询为 `miss`；同一 event ID 不重复执行。
 - 恢复：重启后端后 Redis 精确缓存仍命中，PostgreSQL Session 中的 `station_id` 仍可读取。
@@ -26,4 +26,4 @@ docker compose up -d --build
 powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterprise
 ```
 
-> 本轮使用明确标记的 1024 维模型契约服务验证 Adapter，不将其相似度或延迟当成 BGE-M3 结果。真实 BGE-M3 权重完成 SHA256 校验并复测后，另行补充最终模型证据。
+> 本轮已使用固定 revision、SHA256 校验通过的真实 BGE-M3。相似度只对应两组验收近义句，用于证明 RedisVL 与模型网关链路正确；它不是业务命中率、生产负载或成本收益结论。

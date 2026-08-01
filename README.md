@@ -37,16 +37,17 @@ powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterpri
 
 ## 2026-08-01 验证结果
 
-- 后端测试 7/7，通过率 100%，语句覆盖率 95%。
+- 后端测试 7/7，通过率 100%；仓库语句覆盖率 61%，其中本地确定性核心 `service.py` 为 92%，企业 Adapter 另由 Compose 黑盒验收覆盖。
 - 固定集请求 60/60，通过率 100%，95% CI 93.98%–100%，跨工作空间误复用 0，Session CAS 通过。
 - 前端生产构建成功，npm 高危审计为 0；精确命中、故障注入与恢复操作通过浏览器检查。
 - Compose 黑盒验证：前端 200、后端 ready、写入 202、查询 `exact_hit`。
 - 企业 Adapter 验证：RedisVL 索引实际创建；精确命中、语义命中、跨工作空间隔离、个性化 bypass、Session CAS、状态持久化和知识版本失效均通过。
 - 恢复验证：重启后端后精确缓存仍可命中，PostgreSQL Session 与业务状态仍可读取。
-- 当前企业 Adapter 调试使用明确标记的 1024 维模型契约服务；这只证明 RedisVL/Redis/PostgreSQL 接线和隔离规则，不是 BGE-M3 质量或延迟报告。真实模型复测通过前不移除该说明。
+- 真实 BGE-M3 验证：同句返回 `exact_hit`，近义问法返回 `semantic_hit`，两次验收相似度分别为 `0.9824` 与 `0.9907`；跨 workspace 为 `miss`，personalized 为 `bypass`。
+- 真实恢复与失效：重启后端后精确缓存仍为 `exact_hit`；按 app/knowledge version 一次删除精确与语义 2 个条目，随后为 `miss`；PostgreSQL Session、`station_id` 和 context digest 重启后保持一致。
 
 详细证据见 [固定集评测](reports/cache_eval_v1.md) 与 [部署验证](reports/deployment_validation.md)。
 
 ## 实现边界
 
-RedisVL v0.24.0 已作为企业 Adapter 接入，版本边界见 [UPSTREAM.md](UPSTREAM.md)。本地测试仍使用确定性内存 Adapter以保证回归稳定；Compose 企业 profile 使用 RedisVL、双 Redis 与 PostgreSQL。当前固定集数字来自本地确定性基线，不代表真实 BGE-M3、企业集群性能或历史节省金额；模型权重、固定数据集和负载参数冻结后必须单独生成企业报告。
+RedisVL v0.24.0 已作为企业 Adapter 接入，版本边界见 [UPSTREAM.md](UPSTREAM.md)。本地测试仍使用确定性内存 Adapter 以保证回归稳定；Compose 企业 profile 使用 RedisVL、双 Redis、PostgreSQL 与真实 BGE-M3。上述近义句仅是功能验收样本，不代表业务命中率、并发性能、企业集群容量或历史节省金额；正式指标仍需冻结线上分层数据与负载参数后单独评测。

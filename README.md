@@ -6,8 +6,9 @@
 
 ```mermaid
 flowchart LR
-  APP[LLM / RAG / Agent] --> API[Cache API]
+  APP[LLM / RAG / Agent] --> API[Conversation Gateway]
   API --> IAM[Keycloak OIDC / SSO]
+  API --> MODEL[企业模型网关]
   API --> EXACT[(Redis 精确缓存)]
   API --> VECTOR[(RedisVL 语义缓存)]
   API --> STATE[(Redis 状态)]
@@ -27,12 +28,15 @@ flowchart LR
 - 按 Token Budget 组装“摘要 + 最近消息”，摘要保存覆盖的消息序号范围和来源 digest。
 - 消费单调 `KnowledgeVersionChanged` 事件，区分重复、陈旧、连续和缺口事件；出现缺口时标记需对账，不直接越序失效。
 - 缓存故障 fail-open；History 默认 fail-closed，调用方显式允许时才无状态降级；业务 State 始终 fail-closed。
+- 提供统一 `ModelAccess v1` 入口，但不保存模型供应商密钥和模型目录；按项目允许的 `off/exact/exact_and_semantic/shadow` 模式执行缓存策略，未命中或旁路时调用企业模型网关。
+- Project 与 Policy 均由服务端 PostgreSQL 管理。策略更新使用 `row_version` CAS，包含每分钟请求上限、月度 Token 预算、TTL、语义阈值与失败策略，并记录变更前后值和操作者。
+- 提供 DLQ 查询与管理员重放接口；Shadow 命中独立计数，不把影子结果直接返回给业务。
 
 ## 前端工作台
 
-- 首页以“已接入项目”为主视图，支持接入、搜索、选择、暂停和启用项目，并展示负责人、环境、策略版本与知识版本。
-- 项目详情读取真实运行指标，分别展示 Cache/Search、History/Streams、PostgreSQL State 和 Writeback Pending 状态。
-- 保留流量观测、会话状态、版本失效与故障域视图；接入项目清单保存在浏览器本地，运行状态仍以服务端接口为准。
+- 首页以“已接入项目”为主视图，项目目录和策略均从服务端读取，支持接入、搜索、选择、暂停、启用和 Exact/Shadow 策略切换。
+- 项目详情展示负责人、环境、策略/知识版本、限流、Token 预算、失败策略，以及 Cache/Search、History/Streams、PostgreSQL State、Writeback Pending/DLQ 状态。
+- 保留流量观测、会话状态、版本失效与故障域视图；浏览器不再作为接入项目的事实来源。
 
 ## 身份与权限
 

@@ -125,8 +125,13 @@ if ($Enterprise) {
         -Body (@{ query = "How should a base station outage alarm be handled?"; context = $context } | ConvertTo-Json -Depth 6)
     $unauthorizedStatus = 0
     try { Invoke-RestMethod "http://localhost:8102/api/v1/metrics" | Out-Null } catch { $unauthorizedStatus = [int]$_.Exception.Response.StatusCode }
+    $projects = Invoke-RestMethod -Headers $headers "http://localhost:8102/api/v1/projects"
+    $ragProject = $projects.Where({$_.app_id -eq "ops-rag"}, "First")
+    $projectPolicy = Invoke-RestMethod -Headers $headers "http://localhost:8102/api/v1/projects/$($ragProject.project_id)/policy"
+    $dlqItems = Invoke-RestMethod -Headers $headers "http://localhost:8102/api/v1/writeback/dlq"
     if ($message.last_seq -ne 1 -or $casStatus -ne 409 -or $invalidated.invalidated -lt 2 -or
-        $guestLookup.status -ne "miss" -or $unauthorizedStatus -ne 401) {
+        $guestLookup.status -ne "miss" -or $unauthorizedStatus -ne 401 -or
+        $projectPolicy.allowed_cache_modes -notcontains "exact" -or $projectPolicy.requests_per_minute -lt 1) {
         throw "PostgreSQL session, identity or invalidation validation failed: last_seq=$($message.last_seq), cas=$casStatus, invalidated=$($invalidated.invalidated), guest=$($guestLookup.status), unauth=$unauthorizedStatus"
     }
     $result.enterprise = [ordered]@{
@@ -144,6 +149,9 @@ if ($Enterprise) {
         session_last_seq = $message.last_seq
         stale_cas_http = $casStatus
         invalidated = $invalidated.invalidated
+        project_policy = $projectPolicy.policy_version
+        project_rate_limit = $projectPolicy.requests_per_minute
+        writeback_dlq = $dlqItems.Count
     }
 }
 

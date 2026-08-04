@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import re
 
-from .models import CacheContext, ContextRequest, LookupResponse, MessageAppend, ProjectCreate, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, LookupResponse, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 
 
 def vectorize(text: str, dimension: int) -> tuple[float, ...]:
@@ -89,8 +89,21 @@ class CacheService:
             "project_rag": ProjectView(project_id="project_rag", name="基站运维知识库", app_id="ops-rag", owner="网络运维平台组", environment="生产", workspace_id="demo", policy_version="policy-v1", knowledge_version="kb-v1", enabled=True, row_version=1, created_at=now, updated_at=now),
             "project_agent": ProjectView(project_id="project_agent", name="基站问题定位 Agent", app_id="ops-agent", owner="智能运维应用组", environment="生产", workspace_id="demo", policy_version="policy-v1", knowledge_version="tools-v1", enabled=True, row_version=1, created_at=now, updated_at=now),
         }
+        self.project_policies: dict[str, ProjectPolicyView] = {
+            item.project_id: ProjectPolicyView(
+                project_id=item.project_id, app_id=item.app_id, workspace_id=item.workspace_id,
+                allowed_cache_modes=["off", "exact", "exact_and_semantic", "shadow"],
+                default_cache_mode="exact" if item.app_id == "ops-rag" else "off",
+                fail_mode="open", semantic_threshold=0.82, ttl_seconds=600,
+                requests_per_minute=120, monthly_token_budget=10_000_000,
+                policy_version=item.policy_version, row_version=1, updated_at=now,
+            ) for item in self.projects.values()
+        }
+        self.project_audit: list[ProjectAuditView] = []
+        self.quota_windows: dict[tuple[str, int], int] = {}
+        self.monthly_tokens: dict[tuple[str, str], int] = {}
         self.lock = threading.RLock()
-        self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated")}
+        self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "shadow_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated", "quota_denied")}
         self.semantic_threshold = 0.82
         self.cache_available = True
         self.history_available = True
@@ -100,7 +113,6 @@ class CacheService:
         return sorted((item for item in self.projects.values() if item.workspace_id == workspace_id), key=lambda item: item.created_at)
 
     def create_project(self, request: ProjectCreate, workspace_id: str, actor: str) -> ProjectView:
-        del actor
         with self.lock:
             if any(item.workspace_id == workspace_id and item.app_id == request.app_id for item in self.projects.values()):
                 raise ValueError("APP_ID_CONFLICT")
@@ -111,10 +123,20 @@ class CacheService:
                 row_version=1, created_at=now, updated_at=now, **request.model_dump(),
             )
             self.projects[project.project_id] = project
+            self.project_policies[project.project_id] = ProjectPolicyView(
+                project_id=project.project_id, app_id=project.app_id, workspace_id=workspace_id,
+                allowed_cache_modes=["off", "exact", "exact_and_semantic", "shadow"],
+                default_cache_mode="off", fail_mode="open", semantic_threshold=0.82,
+                ttl_seconds=600, requests_per_minute=120, monthly_token_budget=10_000_000,
+                policy_version="policy-v1", row_version=1, updated_at=now,
+            )
+            self.project_audit.append(ProjectAuditView(
+                audit_id=f"audit_{uuid.uuid4().hex[:16]}", project_id=project.project_id,
+                actor_subject=actor, action="created", after_state=project.model_dump(mode="json"), created_at=now,
+            ))
             return project
 
     def update_project(self, project_id: str, request: ProjectUpdate, workspace_id: str, actor: str) -> ProjectView:
-        del actor
         with self.lock:
             project = self.projects.get(project_id)
             if project is None or project.workspace_id != workspace_id:
@@ -124,6 +146,11 @@ class CacheService:
             changes = request.model_dump(exclude={"expected_row_version"}, exclude_none=True)
             updated = project.model_copy(update=changes | {"row_version": project.row_version + 1, "updated_at": datetime.now(UTC)})
             self.projects[project_id] = updated
+            self.project_audit.append(ProjectAuditView(
+                audit_id=f"audit_{uuid.uuid4().hex[:16]}", project_id=project_id,
+                actor_subject=actor, action="updated", before_state=project.model_dump(mode="json"),
+                after_state=updated.model_dump(mode="json"), created_at=datetime.now(UTC),
+            ))
             return updated
 
     def get_project_by_app(self, app_id: str, workspace_id: str) -> ProjectView:
@@ -131,6 +158,72 @@ class CacheService:
         if project is None:
             raise KeyError(app_id)
         return project
+
+    def get_project_policy(self, project_id: str, workspace_id: str) -> ProjectPolicyView:
+        policy = self.project_policies.get(project_id)
+        if policy is None or policy.workspace_id != workspace_id:
+            raise KeyError(project_id)
+        return policy
+
+    def update_project_policy(self, project_id: str, request: ProjectPolicyUpdate, workspace_id: str, actor: str) -> ProjectPolicyView:
+        with self.lock:
+            policy = self.get_project_policy(project_id, workspace_id)
+            if policy.row_version != request.expected_row_version:
+                raise RuntimeError("PROJECT_POLICY_VERSION_CONFLICT")
+            changes = request.model_dump(exclude={"expected_row_version"}, exclude_none=True)
+            allowed = changes.get("allowed_cache_modes", policy.allowed_cache_modes)
+            default = changes.get("default_cache_mode", policy.default_cache_mode)
+            if default not in allowed:
+                raise ValueError("DEFAULT_CACHE_MODE_NOT_ALLOWED")
+            version = f"policy-v{policy.row_version + 1}"
+            updated = policy.model_copy(update=changes | {
+                "policy_version": version, "row_version": policy.row_version + 1, "updated_at": datetime.now(UTC),
+            })
+            self.project_policies[project_id] = updated
+            self.semantic_threshold = updated.semantic_threshold
+            project = self.projects[project_id]
+            self.projects[project_id] = project.model_copy(update={"policy_version": version, "updated_at": datetime.now(UTC)})
+            self.project_audit.append(ProjectAuditView(
+                audit_id=f"audit_{uuid.uuid4().hex[:16]}", project_id=project_id,
+                actor_subject=actor, action="policy_updated", before_state=policy.model_dump(mode="json"),
+                after_state=updated.model_dump(mode="json"), created_at=datetime.now(UTC),
+            ))
+            return updated
+
+    def list_project_audit(self, project_id: str, workspace_id: str) -> list[ProjectAuditView]:
+        self.get_project_policy(project_id, workspace_id)
+        return [item for item in reversed(self.project_audit) if item.project_id == project_id]
+
+    def admit_model_request(self, project: ProjectView, estimated_tokens: int) -> ProjectPolicyView:
+        policy = self.get_project_policy(project.project_id, project.workspace_id)
+        minute = int(time.time() // 60)
+        minute_key = (project.project_id, minute)
+        count = self.quota_windows.get(minute_key, 0) + 1
+        self.quota_windows[minute_key] = count
+        month_key = (project.project_id, datetime.now(UTC).strftime("%Y-%m"))
+        if count > policy.requests_per_minute:
+            self.metrics["quota_denied"] += 1
+            raise OverflowError("PROJECT_RATE_LIMIT_EXCEEDED")
+        if self.monthly_tokens.get(month_key, 0) + estimated_tokens > policy.monthly_token_budget:
+            self.metrics["quota_denied"] += 1
+            raise OverflowError("PROJECT_TOKEN_BUDGET_EXCEEDED")
+        self.monthly_tokens[month_key] = self.monthly_tokens.get(month_key, 0) + estimated_tokens
+        return policy
+
+    def record_model_usage(self, project: ProjectView, tokens: int, reserved_tokens: int) -> None:
+        key = (project.project_id, datetime.now(UTC).strftime("%Y-%m"))
+        self.monthly_tokens[key] = self.monthly_tokens.get(key, 0) + max(0, tokens) - max(0, reserved_tokens)
+
+    def list_dlq(self) -> list[dict[str, object]]:
+        return list(reversed(self.dlq))
+
+    def replay_dlq(self, idempotency_key: str) -> dict[str, object]:
+        item = next((entry for entry in self.dlq if entry.get("idempotency_key") == idempotency_key), None)
+        if item is None:
+            raise KeyError(idempotency_key)
+        self.dlq.remove(item)
+        self.writeback.append({**item, "attempt": 0})
+        return {"status": "queued", "idempotency_key": idempotency_key}
 
     def _embedding(self, text: str, context: CacheContext) -> tuple[float, ...]:
         key = hashlib.sha256(f"{context.embedding_model}|{context.embedding_revision}|{context.embedding_dimension}|{context.embedding_normalization}|query|{text}".encode()).hexdigest()

@@ -14,7 +14,7 @@ from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.query.filter import Tag
 from redisvl.utils.vectorize import CustomTextVectorizer
 
-from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, ProjectCreate, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 from .service import Session, fingerprint
 
 
@@ -31,7 +31,7 @@ class EnterpriseCacheService:
         self.cache_available = True
         self.history_available = True
         self.state_available = True
-        self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated")}
+        self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "shadow_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated", "quota_denied")}
         self._migrate()
         try:
             self.state_redis.xgroup_create("llm:writeback", "cache-writers", id="0", mkstream=True)
@@ -112,6 +112,16 @@ class EnterpriseCacheService:
                   actor_subject TEXT NOT NULL, action TEXT NOT NULL, before_state JSONB,
                   after_state JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
+                CREATE TABLE IF NOT EXISTS cache_project_policies(
+                  project_id TEXT PRIMARY KEY, app_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+                  allowed_cache_modes JSONB NOT NULL DEFAULT '["off","exact","exact_and_semantic","shadow"]'::jsonb,
+                  default_cache_mode TEXT NOT NULL DEFAULT 'off', fail_mode TEXT NOT NULL DEFAULT 'open',
+                  semantic_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.82,
+                  ttl_seconds INTEGER NOT NULL DEFAULT 600, requests_per_minute INTEGER NOT NULL DEFAULT 120,
+                  monthly_token_budget BIGINT NOT NULL DEFAULT 10000000,
+                  policy_version TEXT NOT NULL DEFAULT 'policy-v1', row_version BIGINT NOT NULL DEFAULT 1,
+                  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(workspace_id,app_id)
+                );
                 """
             )
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS version_seq BIGINT")
@@ -121,6 +131,7 @@ class EnterpriseCacheService:
             cursor.execute("INSERT INTO cache_version_cursor(consumer,kb_id,last_version_seq,active_version_id,namespace_version) VALUES('llm-cache','basestation-ops',1,'kb-v1',1) ON CONFLICT(consumer,kb_id) DO NOTHING")
             cursor.execute("INSERT INTO cache_projects(project_id,name,app_id,owner,environment,workspace_id,knowledge_version) VALUES('project_rag','基站运维知识库','ops-rag','网络运维平台组','生产','demo','kb-v1') ON CONFLICT(workspace_id,app_id) DO NOTHING")
             cursor.execute("INSERT INTO cache_projects(project_id,name,app_id,owner,environment,workspace_id,knowledge_version) VALUES('project_agent','基站问题定位 Agent','ops-agent','智能运维应用组','生产','demo','tools-v1') ON CONFLICT(workspace_id,app_id) DO NOTHING")
+            cursor.execute("INSERT INTO cache_project_policies(project_id,app_id,workspace_id,default_cache_mode) SELECT project_id,app_id,workspace_id,CASE WHEN app_id='ops-rag' THEN 'exact' ELSE 'off' END FROM cache_projects ON CONFLICT(project_id) DO NOTHING")
         self.db.commit()
 
     @staticmethod
@@ -146,6 +157,7 @@ class EnterpriseCacheService:
                 )
                 project = self._project(cursor.fetchone())
                 cursor.execute("INSERT INTO cache_policies(app_id) VALUES(%s) ON CONFLICT(app_id) DO NOTHING", (request.app_id,))
+                cursor.execute("INSERT INTO cache_project_policies(project_id,app_id,workspace_id) VALUES(%s,%s,%s)", (project_id, request.app_id, workspace_id))
                 cursor.execute("INSERT INTO cache_project_audit(audit_id,project_id,workspace_id,actor_subject,action,after_state) VALUES(%s,%s,%s,%s,'created',%s)", (f"audit_{uuid.uuid4().hex[:16]}", project_id, workspace_id, actor, json.dumps(project.model_dump(mode="json"), ensure_ascii=False)))
                 self.db.commit()
                 return project
@@ -191,6 +203,117 @@ class EnterpriseCacheService:
         if not row:
             raise KeyError(app_id)
         return self._project(row)
+
+    @staticmethod
+    def _project_policy(row: tuple[Any, ...]) -> ProjectPolicyView:
+        return ProjectPolicyView(
+            project_id=row[0], app_id=row[1], workspace_id=row[2], allowed_cache_modes=list(row[3]),
+            default_cache_mode=row[4], fail_mode=row[5], semantic_threshold=float(row[6]),
+            ttl_seconds=int(row[7]), requests_per_minute=int(row[8]), monthly_token_budget=int(row[9]),
+            policy_version=row[10], row_version=int(row[11]), updated_at=row[12],
+        )
+
+    def get_project_policy(self, project_id: str, workspace_id: str) -> ProjectPolicyView:
+        with self.db.cursor() as cursor:
+            cursor.execute(
+                "SELECT project_id,app_id,workspace_id,allowed_cache_modes,default_cache_mode,fail_mode,semantic_threshold,ttl_seconds,requests_per_minute,monthly_token_budget,policy_version,row_version,updated_at FROM cache_project_policies WHERE project_id=%s AND workspace_id=%s",
+                (project_id, workspace_id),
+            )
+            row = cursor.fetchone()
+        if not row:
+            raise KeyError(project_id)
+        return self._project_policy(row)
+
+    def update_project_policy(self, project_id: str, request: ProjectPolicyUpdate, workspace_id: str, actor: str) -> ProjectPolicyView:
+        with self.db.cursor() as cursor:
+            cursor.execute(
+                "SELECT project_id,app_id,workspace_id,allowed_cache_modes,default_cache_mode,fail_mode,semantic_threshold,ttl_seconds,requests_per_minute,monthly_token_budget,policy_version,row_version,updated_at FROM cache_project_policies WHERE project_id=%s AND workspace_id=%s FOR UPDATE",
+                (project_id, workspace_id),
+            )
+            row = cursor.fetchone()
+            if not row:
+                self.db.rollback()
+                raise KeyError(project_id)
+            before = self._project_policy(row)
+            if before.row_version != request.expected_row_version:
+                self.db.rollback()
+                raise RuntimeError("PROJECT_POLICY_VERSION_CONFLICT")
+            values = before.model_dump()
+            values.update(request.model_dump(exclude={"expected_row_version"}, exclude_none=True))
+            if values["default_cache_mode"] not in values["allowed_cache_modes"]:
+                self.db.rollback()
+                raise ValueError("DEFAULT_CACHE_MODE_NOT_ALLOWED")
+            policy_version = f"policy-v{before.row_version + 1}"
+            cursor.execute(
+                "UPDATE cache_project_policies SET allowed_cache_modes=%s,default_cache_mode=%s,fail_mode=%s,semantic_threshold=%s,ttl_seconds=%s,requests_per_minute=%s,monthly_token_budget=%s,policy_version=%s,row_version=row_version+1,updated_at=now() WHERE project_id=%s AND workspace_id=%s AND row_version=%s RETURNING project_id,app_id,workspace_id,allowed_cache_modes,default_cache_mode,fail_mode,semantic_threshold,ttl_seconds,requests_per_minute,monthly_token_budget,policy_version,row_version,updated_at",
+                (json.dumps(values["allowed_cache_modes"]), values["default_cache_mode"], values["fail_mode"], values["semantic_threshold"], values["ttl_seconds"], values["requests_per_minute"], values["monthly_token_budget"], policy_version, project_id, workspace_id, request.expected_row_version),
+            )
+            updated_row = cursor.fetchone()
+            if not updated_row:
+                self.db.rollback()
+                raise RuntimeError("PROJECT_POLICY_VERSION_CONFLICT")
+            updated = self._project_policy(updated_row)
+            cursor.execute("UPDATE cache_projects SET policy_version=%s,updated_at=now() WHERE project_id=%s AND workspace_id=%s", (policy_version, project_id, workspace_id))
+            cursor.execute(
+                "UPDATE cache_policies SET semantic_enabled=%s,semantic_threshold=%s,exact_ttl_seconds=%s,policy_version=%s,updated_at=now() WHERE app_id=%s",
+                ("exact_and_semantic" in values["allowed_cache_modes"] or "shadow" in values["allowed_cache_modes"], values["semantic_threshold"], values["ttl_seconds"], policy_version, before.app_id),
+            )
+            cursor.execute(
+                "INSERT INTO cache_project_audit(audit_id,project_id,workspace_id,actor_subject,action,before_state,after_state) VALUES(%s,%s,%s,%s,'policy_updated',%s,%s)",
+                (f"audit_{uuid.uuid4().hex[:16]}", project_id, workspace_id, actor, json.dumps(before.model_dump(mode="json")), json.dumps(updated.model_dump(mode="json"))),
+            )
+        self.db.commit()
+        return updated
+
+    def list_project_audit(self, project_id: str, workspace_id: str) -> list[ProjectAuditView]:
+        self.get_project_policy(project_id, workspace_id)
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT audit_id,project_id,actor_subject,action,before_state,after_state,created_at FROM cache_project_audit WHERE project_id=%s AND workspace_id=%s ORDER BY created_at DESC LIMIT 200", (project_id, workspace_id))
+            rows = cursor.fetchall()
+        return [ProjectAuditView(audit_id=row[0], project_id=row[1], actor_subject=row[2], action=row[3], before_state=dict(row[4]) if row[4] else None, after_state=dict(row[5]), created_at=row[6]) for row in rows]
+
+    def admit_model_request(self, project: ProjectView, estimated_tokens: int) -> ProjectPolicyView:
+        policy = self.get_project_policy(project.project_id, project.workspace_id)
+        minute_key = f"quota:rpm:{project.project_id}:{int(time.time() // 60)}"
+        month_key = f"quota:tokens:{project.project_id}:{time.strftime('%Y-%m', time.gmtime())}"
+        script = """
+        local rpm = redis.call('INCR', KEYS[1]); if rpm == 1 then redis.call('EXPIRE', KEYS[1], 120) end
+        if rpm > tonumber(ARGV[1]) then return -1 end
+        local used = tonumber(redis.call('GET', KEYS[2]) or '0')
+        if used + tonumber(ARGV[3]) > tonumber(ARGV[2]) then return -2 end
+        redis.call('INCRBY', KEYS[2], ARGV[3]); redis.call('EXPIRE', KEYS[2], 3456000)
+        return used + tonumber(ARGV[3])
+        """
+        result = int(self.state_redis.eval(script, 2, minute_key, month_key, policy.requests_per_minute, policy.monthly_token_budget, estimated_tokens))
+        if result < 0:
+            self.metrics["quota_denied"] += 1
+            raise OverflowError("PROJECT_RATE_LIMIT_EXCEEDED" if result == -1 else "PROJECT_TOKEN_BUDGET_EXCEEDED")
+        return policy
+
+    def record_model_usage(self, project: ProjectView, tokens: int, reserved_tokens: int) -> None:
+        delta = max(0, tokens) - max(0, reserved_tokens)
+        if delta:
+            key = f"quota:tokens:{project.project_id}:{time.strftime('%Y-%m', time.gmtime())}"
+            self.state_redis.incrby(key, delta)
+
+    def list_dlq(self) -> list[dict[str, object]]:
+        rows = self.state_redis.xrevrange("llm:writeback:dlq", count=200)
+        return [{"stream_id": stream_id, **fields} for stream_id, fields in rows]
+
+    def replay_dlq(self, idempotency_key: str) -> dict[str, object]:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT status FROM cache_writeback_audit WHERE idempotency_key=%s FOR UPDATE", (idempotency_key,))
+            row = cursor.fetchone()
+            if not row:
+                self.db.rollback()
+                raise KeyError(idempotency_key)
+            if row[0] != "dead_letter":
+                self.db.rollback()
+                raise ValueError("WRITEBACK_NOT_IN_DLQ")
+            cursor.execute("UPDATE cache_writeback_audit SET status='queued',attempt=0,error_code=NULL,updated_at=now() WHERE idempotency_key=%s", (idempotency_key,))
+        self.db.commit()
+        self.state_redis.xadd("llm:writeback", {"idempotency_key": idempotency_key, "attempt": 0})
+        return {"status": "queued", "idempotency_key": idempotency_key}
 
     def _embedding_uncached(self, text: str) -> list[float]:
         response = self.client.post(f"{self.model_url}/v1/embeddings", json={"texts": [text], "input_type": "query"})
@@ -245,6 +368,12 @@ class EnterpriseCacheService:
             row = cursor.fetchone()
         return bool(row and row[0] and context.context_mode in list(row[1]))
 
+    def _semantic_threshold(self, context: CacheContext) -> float:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT semantic_threshold FROM cache_policies WHERE app_id=%s", (context.app_id,))
+            row = cursor.fetchone()
+        return float(row[0]) if row else self.semantic_threshold
+
     def lookup(self, query: str, context: CacheContext, *, allow_semantic: bool = True):
         from .models import LookupResponse
 
@@ -268,12 +397,16 @@ class EnterpriseCacheService:
             self.metrics["miss"] += 1
             return LookupResponse(status="miss", fingerprint=key)
         vector = self._embedding(query, context)
-        hits = self.semantic.check(
-            prompt=query,
-            vector=vector,
-            filter_expression=Tag("scope") == self._scope(context),
-            distance_threshold=1.0 - self.semantic_threshold,
-        )
+        try:
+            hits = self.semantic.check(
+                prompt=query,
+                vector=vector,
+                filter_expression=Tag("scope") == self._scope(context),
+                distance_threshold=1.0 - self._semantic_threshold(context),
+            )
+        except Exception:
+            self.metrics["error"] += 1
+            return LookupResponse(status="error", fingerprint=key, reason="SEMANTIC_CACHE_READ_FAILED")
         if hits:
             hit = hits[0]
             distance = float(hit.get("vector_distance", hit.get("distance", 1.0)))

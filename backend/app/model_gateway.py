@@ -105,6 +105,19 @@ class ConversationGateway:
         project = self.cache.get_project_by_app(request.app_id, identity.workspace_id)
         if not project.enabled:
             raise PermissionError("PROJECT_DISABLED")
+        policy = self.cache.get_project_policy(project.project_id, identity.workspace_id)
+        if request.cache_policy.mode not in policy.allowed_cache_modes:
+            raise PermissionError("CACHE_MODE_NOT_ALLOWED")
+        estimated_tokens = sum(max(1, len(item.content) // 3) for item in request.messages) + request.max_output_tokens
+        self.cache.admit_model_request(project, estimated_tokens)
+        request = request.model_copy(update={
+            "cache_policy": request.cache_policy.model_copy(update={
+                "fail_mode": policy.fail_mode,
+                "policy_version": policy.policy_version,
+                "semantic_threshold": policy.semantic_threshold,
+                "ttl_seconds": min(request.cache_policy.ttl_seconds or policy.ttl_seconds, policy.ttl_seconds),
+            })
+        })
         query = self._query(request)
         context = self._context(request, identity, project)
         mode = request.cache_policy.mode
@@ -113,8 +126,10 @@ class ConversationGateway:
             lookup = self.cache.lookup(query, context, allow_semantic=mode in {"exact_and_semantic", "shadow"})
             cache_status = lookup.status
             if lookup.status == "error" and request.cache_policy.fail_mode == "closed":
+                self.cache.record_model_usage(project, 0, estimated_tokens)
                 raise ConnectionError(lookup.reason or "RESULT_CACHE_UNAVAILABLE")
             if mode != "shadow" and lookup.status in {"exact_hit", "semantic_hit"}:
+                self.cache.record_model_usage(project, 0, estimated_tokens)
                 return ModelAccessResponse(
                     request_id=request.request_id, trace_id=request.trace_id, model_alias=request.model_alias,
                     model_revision="cached", finish_reason="stop", content=lookup.answer,
@@ -123,7 +138,12 @@ class ConversationGateway:
                 )
             if mode == "shadow" and lookup.status in {"exact_hit", "semantic_hit"}:
                 cache_status = "shadow_hit"
-        upstream = self.upstream.invoke(request)
+                self.cache.metrics["shadow_hit"] += 1
+        try:
+            upstream = self.upstream.invoke(request)
+        except Exception:
+            self.cache.record_model_usage(project, 0, estimated_tokens)
+            raise
         content = upstream.get("content")
         if mode in {"exact", "exact_and_semantic"} and content:
             write = WriteRequest(
@@ -137,8 +157,10 @@ class ConversationGateway:
                     self.cache.write(write)
             except Exception:
                 if request.cache_policy.fail_mode == "closed":
+                    self.cache.record_model_usage(project, int(upstream["input_tokens"]) + int(upstream["output_tokens"]), estimated_tokens)
                     raise
                 cache_status = "error"
+        self.cache.record_model_usage(project, int(upstream["input_tokens"]) + int(upstream["output_tokens"]), estimated_tokens)
         return ModelAccessResponse(
             request_id=request.request_id, trace_id=request.trace_id, model_alias=request.model_alias,
             model_revision=upstream["model_revision"], finish_reason=upstream["finish_reason"],

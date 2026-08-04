@@ -3,7 +3,7 @@ import './auth.css'
 import {api, ensureSession, logout} from './api'
 import {Icon, type IconName} from './icons'
 import {loadProjects} from './projectStore'
-import type {ApiProject, Identity, IntegrationProject, LookupResult, Metrics, View} from './types'
+import type {ApiProject, ApiProjectPolicy, Identity, IntegrationProject, LookupResult, Metrics, View} from './types'
 
 const navigation: {id: View; label: string; icon: IconName}[] = [
   {id: 'projects', label: '接入项目', icon: 'apps'},
@@ -15,8 +15,8 @@ const navigation: {id: View; label: string; icon: IconName}[] = [
 
 type StreamStatus = {pending?: number; dlq?: number; lag?: number; [key: string]: unknown}
 
-function fromApi(project: ApiProject): IntegrationProject {
-  return {id:project.project_id,name:project.name,appId:project.app_id,owner:project.owner,environment:project.environment,policyVersion:project.policy_version,knowledgeVersion:project.knowledge_version,enabled:project.enabled,createdAt:project.created_at,checkedAt:project.updated_at,rowVersion:project.row_version}
+function fromApi(project: ApiProject, policy: ApiProjectPolicy | null = null): IntegrationProject {
+  return {id:project.project_id,name:project.name,appId:project.app_id,owner:project.owner,environment:project.environment,policyVersion:project.policy_version,knowledgeVersion:project.knowledge_version,enabled:project.enabled,createdAt:project.created_at,checkedAt:project.updated_at,rowVersion:project.row_version,policy}
 }
 
 export function App() {
@@ -46,7 +46,10 @@ export function App() {
     const sessionPromise = ensureSession()
     const metricsPromise = api('/api/v1/metrics').then(response => response.json())
     const streamsPromise = api('/api/v1/writeback/status').then(response => response.json()).catch(() => null)
-    const projectsPromise = api('/api/v1/projects').then(response => response.json() as Promise<ApiProject[]>).then(items => items.map(fromApi))
+    const projectsPromise = api('/api/v1/projects').then(response => response.json() as Promise<ApiProject[]>).then(items => Promise.all(items.map(async item => {
+      const policy = await api(`/api/v1/projects/${item.project_id}/policy`).then(response => response.json() as Promise<ApiProjectPolicy>)
+      return fromApi(item, policy)
+    })))
     const [session, latestMetrics, streams, latestProjects] = await Promise.all([sessionPromise, metricsPromise, streamsPromise, projectsPromise])
     setIdentity(session.identity); setMetrics(latestMetrics); setStreamStatus(streams)
     setProjects(latestProjects)
@@ -83,6 +86,13 @@ export function App() {
   const toggleProject = (project: IntegrationProject) => void execute(async () => {
     await api(`/api/v1/projects/${project.id}`, {method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({expected_row_version:project.rowVersion,enabled:!project.enabled})})
     await refresh(); setNotice(`${project.name} 已${project.enabled ? '暂停' : '启用'}缓存接入。`)
+  })
+
+  const toggleShadow = (project: IntegrationProject) => void execute(async () => {
+    if (!project.policy) throw new Error('项目策略尚未加载')
+    const next = project.policy.default_cache_mode === 'shadow' ? 'exact' : 'shadow'
+    await api(`/api/v1/projects/${project.id}/policy`, {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({expected_row_version:project.policy.row_version,default_cache_mode:next})})
+    await refresh(); setNotice(`${project.name} 默认缓存模式已切换为 ${next}。`)
   })
 
   const addProject = (input: Pick<IntegrationProject, 'name'|'appId'|'owner'|'environment'>) => void execute(async () => {
@@ -126,7 +136,7 @@ export function App() {
       <header className="topbar"><div><h1>AI 应用缓存中间件</h1><p>多应用共享的缓存、会话与状态基础设施</p></div><div className="topbar-meta"><div><span>受信工作空间</span><strong>{identity?.workspace_id ?? '校验中'}</strong></div><div className={`service-state ${metrics?.state_available ? '' : 'blocked'}`}><i className="presence-dot"/><span>{metrics?.state_available ? '服务正常' : '状态面阻断'}</span></div><button className="auth-logout" onClick={() => void logout()}>退出</button></div></header>
       {error ? <div className="toast error" role="alert">{error}<button onClick={() => setError('')}>×</button></div> : null}
       {notice ? <div className="toast success" role="status">{notice}<button onClick={() => setNotice('')}>×</button></div> : null}
-      {view === 'projects' ? <ProjectsView projects={filteredProjects} selected={selected} metrics={metrics} streamStatus={streamStatus} search={search} query={query} result={lookupResult} busy={busy} onSearch={setSearch} onSelect={setSelectedId} onCreate={() => setShowCreate(true)} onToggle={toggleProject} onRefresh={() => void execute(refresh)} onQuery={setQuery} onLookup={testLookup} onWrite={writeCache}/> : null}
+      {view === 'projects' ? <ProjectsView projects={filteredProjects} selected={selected} metrics={metrics} streamStatus={streamStatus} search={search} query={query} result={lookupResult} busy={busy} onSearch={setSearch} onSelect={setSelectedId} onCreate={() => setShowCreate(true)} onToggle={toggleProject} onToggleShadow={toggleShadow} onRefresh={() => void execute(refresh)} onQuery={setQuery} onLookup={testLookup} onWrite={writeCache}/> : null}
       {view === 'traffic' ? <TrafficView metrics={metrics} total={total} selected={selected} query={query} result={lookupResult} busy={busy} onQuery={setQuery} onLookup={testLookup} onWrite={writeCache}/> : null}
       {view === 'sessions' ? <SessionsView metrics={metrics} result={sessionResult} busy={busy} onRun={runSessionDemo}/> : null}
       {view === 'invalidate' ? <InvalidateView selected={selected} result={invalidationResult} busy={busy} onInvalidate={invalidate}/> : null}
@@ -143,12 +153,12 @@ function projectHealth(project: IntegrationProject, metrics: Metrics | null) {
   return {label:'健康', className:'healthy'}
 }
 
-function ProjectsView({projects,selected,metrics,streamStatus,search,query,result,busy,onSearch,onSelect,onCreate,onToggle,onRefresh,onQuery,onLookup,onWrite}:{projects:IntegrationProject[];selected:IntegrationProject;metrics:Metrics|null;streamStatus:StreamStatus|null;search:string;query:string;result:LookupResult|null;busy:boolean;onSearch:(v:string)=>void;onSelect:(id:string)=>void;onCreate:()=>void;onToggle:(p:IntegrationProject)=>void;onRefresh:()=>void;onQuery:(v:string)=>void;onLookup:(e:FormEvent)=>void;onWrite:()=>void}){
+function ProjectsView({projects,selected,metrics,streamStatus,search,query,result,busy,onSearch,onSelect,onCreate,onToggle,onToggleShadow,onRefresh,onQuery,onLookup,onWrite}:{projects:IntegrationProject[];selected:IntegrationProject;metrics:Metrics|null;streamStatus:StreamStatus|null;search:string;query:string;result:LookupResult|null;busy:boolean;onSearch:(v:string)=>void;onSelect:(id:string)=>void;onCreate:()=>void;onToggle:(p:IntegrationProject)=>void;onToggleShadow:(p:IntegrationProject)=>void;onRefresh:()=>void;onQuery:(v:string)=>void;onLookup:(e:FormEvent)=>void;onWrite:()=>void}){
   const health=projectHealth(selected,metrics)
   return <div className="page"><div className="page-heading"><div><h2>已接入项目</h2><p>统一查看应用接入、缓存策略与运行状态</p></div><button className="primary-button" onClick={onCreate}><Icon name="plus" size={16}/>接入新项目</button></div>
     <section className="summary-strip"><Metric label="接入项目" value={projects.length}/><Metric label="启用中" value={projects.filter(item=>item.enabled).length}/><Metric label="缓存条目" value={metrics?.cache_entries??0}/><Metric label="异步写入" value={metrics?.writes??0}/></section>
     <div className="project-layout"><section className="surface project-list"><div className="surface-toolbar"><label className="search-box"><Icon name="search" size={16}/><input value={search} onChange={event=>onSearch(event.target.value)} placeholder="搜索名称、App ID 或负责人"/></label><button className="icon-button" onClick={onRefresh} aria-label="刷新项目状态"><Icon name="refresh" size={17}/></button></div><div className="project-table"><div className="table-head"><span>项目</span><span>环境</span><span>策略版本</span><span>状态</span></div>{projects.map(project=>{const state=projectHealth(project,metrics);return <button className={`project-row ${selected.id===project.id?'selected':''}`} key={project.id} onClick={()=>onSelect(project.id)}><div><span className="project-icon">{project.name.slice(0,1)}</span><div><strong>{project.name}</strong><small>{project.appId} · {project.owner}</small></div></div><span>{project.environment}</span><code>{project.policyVersion}</code><em className={state.className}><i/>{state.label}</em></button>})}</div></section>
-      <aside className="surface project-detail"><header><div><span className="project-icon large">{selected.name.slice(0,1)}</span><div><h3>{selected.name}</h3><p>{selected.appId}</p></div></div><em className={`status-label ${health.className}`}>{health.label}</em></header><dl><div><dt>负责人</dt><dd>{selected.owner}</dd></div><div><dt>运行环境</dt><dd>{selected.environment}</dd></div><div><dt>策略版本</dt><dd>{selected.policyVersion}</dd></div><div><dt>知识版本</dt><dd>{selected.knowledgeVersion}</dd></div></dl><div className="domain-status"><h4>运行状态</h4><StatusLine label="Cache / Search" ok={Boolean(metrics?.cache_available)} text={metrics?.cache_available?'UP':'DOWN'}/><StatusLine label="History / Streams" ok={Boolean(metrics?.history_available)} text={metrics?.history_available?'UP':'DOWN'}/><StatusLine label="PostgreSQL State" ok={Boolean(metrics?.state_available)} text={metrics?.state_available?'UP':'DOWN'}/><StatusLine label="Writeback Pending" ok={(Number(streamStatus?.pending??0))===0} text={String(streamStatus?.pending??0)}/></div><form className="project-test" onSubmit={onLookup}><label>链路验证<input value={query} onChange={event=>onQuery(event.target.value)}/></label><div><button className="primary-button" disabled={busy}>查询</button><button type="button" className="secondary-button" onClick={onWrite} disabled={busy}>写入测试</button></div>{result?<p><strong>{result.status}</strong><span>{result.answer??result.reason??'未命中，进入原模型链路'}</span></p>:null}</form><button className="project-toggle" onClick={()=>onToggle(selected)}><Icon name={selected.enabled?'pause':'check'} size={15}/>{selected.enabled?'暂停项目接入':'重新启用项目'}</button></aside>
+      <aside className="surface project-detail"><header><div><span className="project-icon large">{selected.name.slice(0,1)}</span><div><h3>{selected.name}</h3><p>{selected.appId}</p></div></div><em className={`status-label ${health.className}`}>{health.label}</em></header><dl><div><dt>负责人</dt><dd>{selected.owner}</dd></div><div><dt>运行环境</dt><dd>{selected.environment}</dd></div><div><dt>策略版本</dt><dd>{selected.policyVersion}</dd></div><div><dt>知识版本</dt><dd>{selected.knowledgeVersion}</dd></div><div><dt>默认模式</dt><dd>{selected.policy?.default_cache_mode??'加载中'}</dd></div><div><dt>请求上限</dt><dd>{selected.policy?`${selected.policy.requests_per_minute}/min`:'-'}</dd></div><div><dt>月 Token 预算</dt><dd>{selected.policy?.monthly_token_budget.toLocaleString()??'-'}</dd></div><div><dt>失败策略</dt><dd>{selected.policy?.fail_mode??'-'}</dd></div></dl><div className="domain-status"><h4>运行状态</h4><StatusLine label="Cache / Search" ok={Boolean(metrics?.cache_available)} text={metrics?.cache_available?'UP':'DOWN'}/><StatusLine label="History / Streams" ok={Boolean(metrics?.history_available)} text={metrics?.history_available?'UP':'DOWN'}/><StatusLine label="PostgreSQL State" ok={Boolean(metrics?.state_available)} text={metrics?.state_available?'UP':'DOWN'}/><StatusLine label="Writeback Pending" ok={(Number(streamStatus?.pending??0))===0} text={String(streamStatus?.pending??0)}/><StatusLine label="Writeback DLQ" ok={(Number(streamStatus?.dlq??0))===0} text={String(streamStatus?.dlq??0)}/></div><form className="project-test" onSubmit={onLookup}><label>链路验证<input value={query} onChange={event=>onQuery(event.target.value)}/></label><div><button className="primary-button" disabled={busy}>查询</button><button type="button" className="secondary-button" onClick={onWrite} disabled={busy}>写入测试</button></div>{result?<p><strong>{result.status}</strong><span>{result.answer??result.reason??'未命中，进入原模型链路'}</span></p>:null}</form><button className="project-toggle" onClick={()=>onToggleShadow(selected)} disabled={busy}>切换 {selected.policy?.default_cache_mode==='shadow'?'Exact':'Shadow'} 策略</button><button className="project-toggle" onClick={()=>onToggle(selected)}><Icon name={selected.enabled?'pause':'check'} size={15}/>{selected.enabled?'暂停项目接入':'重新启用项目'}</button></aside>
     </div></div>
 }
 

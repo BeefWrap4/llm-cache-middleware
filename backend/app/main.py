@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
 from .model_gateway import ConversationGateway, DeterministicModelGateway, UpstreamModelGateway
-from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectCreate, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .models import AvailabilityUpdate, ContextRequest, DlqReplayRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
@@ -171,6 +171,39 @@ def update_project(project_id: str, update: ProjectUpdate, request: Request) -> 
         raise HTTPException(409, {"code": str(error)}) from error
 
 
+@app.get("/api/v1/projects/{project_id}/policy", response_model=ProjectPolicyView)
+def project_policy(project_id: str, request: Request) -> ProjectPolicyView:
+    workspace_id, _ = identity_scope(request)
+    try:
+        return service.get_project_policy(project_id, workspace_id)
+    except KeyError:
+        raise HTTPException(404, {"code": "PROJECT_NOT_FOUND"}) from None
+
+
+@app.put("/api/v1/projects/{project_id}/policy", response_model=ProjectPolicyView)
+def update_project_policy(project_id: str, update: ProjectPolicyUpdate, request: Request) -> ProjectPolicyView:
+    require_role(request, {"admin"})
+    workspace_id, actor = identity_scope(request)
+    try:
+        return service.update_project_policy(project_id, update, workspace_id, actor)
+    except KeyError:
+        raise HTTPException(404, {"code": "PROJECT_NOT_FOUND"}) from None
+    except RuntimeError as error:
+        raise HTTPException(409, {"code": str(error)}) from error
+    except ValueError as error:
+        raise HTTPException(422, {"code": str(error)}) from error
+
+
+@app.get("/api/v1/projects/{project_id}/audit", response_model=list[ProjectAuditView])
+def project_audit(project_id: str, request: Request) -> list[ProjectAuditView]:
+    require_role(request, {"ops", "admin"})
+    workspace_id, _ = identity_scope(request)
+    try:
+        return service.list_project_audit(project_id, workspace_id)
+    except KeyError:
+        raise HTTPException(404, {"code": "PROJECT_NOT_FOUND"}) from None
+
+
 @app.post("/api/v1/cache/lookup", response_model=LookupResponse)
 def lookup(request: LookupRequest, http_request: Request) -> LookupResponse:
     return service.lookup(request.query, effective_context(http_request, request.context), allow_semantic=request.allow_semantic)
@@ -195,6 +228,8 @@ def invoke_model(model_request: ModelAccessRequest, request: Request) -> ModelAc
         raise HTTPException(404, {"code": "PROJECT_NOT_REGISTERED"}) from None
     except PermissionError as error:
         raise HTTPException(403, {"code": str(error)}) from error
+    except OverflowError as error:
+        raise HTTPException(429, {"code": str(error), "retryable": True}) from error
     except (ConnectionError, RuntimeError) as error:
         raise HTTPException(503, {"code": str(error)}) from error
 
@@ -276,6 +311,23 @@ def consume_knowledge_version(event: KnowledgeVersionChanged, request: Request) 
 def writeback_status(request: Request) -> dict[str, object]:
     require_role(request, {"ops", "admin"})
     return service.stream_status()
+
+
+@app.get("/api/v1/writeback/dlq")
+def writeback_dlq(request: Request) -> list[dict[str, object]]:
+    require_role(request, {"ops", "admin"})
+    return service.list_dlq()
+
+
+@app.post("/api/v1/writeback/dlq:replay")
+def replay_writeback_dlq(body: DlqReplayRequest, request: Request) -> dict[str, object]:
+    require_role(request, {"admin"})
+    try:
+        return service.replay_dlq(body.idempotency_key)
+    except KeyError:
+        raise HTTPException(404, {"code": "DLQ_ITEM_NOT_FOUND"}) from None
+    except ValueError as error:
+        raise HTTPException(409, {"code": str(error)}) from error
 
 
 @app.put("/api/v1/admin/cache-availability")

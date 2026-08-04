@@ -151,3 +151,27 @@ def test_conversation_gateway_uses_optional_cache_and_fail_open() -> None:
     )
     assert mismatch.status_code == 400
     assert mismatch.json()["detail"]["code"] == "TRACE_ID_MISMATCH"
+
+
+def test_project_policy_enforces_cache_mode_quota_and_audit() -> None:
+    created = client.post('/api/v1/projects', json={"name":"配额测试项目","app_id":"quota-test","owner":"平台组","environment":"测试"}).json()
+    policy = client.get(f'/api/v1/projects/{created["project_id"]}/policy').json()
+    updated = client.put(
+        f'/api/v1/projects/{created["project_id"]}/policy',
+        json={"expected_row_version":policy["row_version"],"allowed_cache_modes":["off"],"default_cache_mode":"off","requests_per_minute":1},
+    )
+    assert updated.status_code == 200 and updated.json()["policy_version"] == "policy-v2"
+    base = {
+        "trace_id":"abcdef0123456789abcdef0123456789", "app_id":"quota-test", "workspace_id":"demo",
+        "model_alias":"ops-reasoning", "prompt_revision":"test-v1", "output_contract_version":"text-v1",
+        "messages":[{"role":"user","content":"test"}], "stream":False, "max_output_tokens":32,
+        "cache_policy":{"mode":"off","fail_mode":"open","policy_version":"client-value-is-overridden"},
+    }
+    first = client.post('/api/v1/model/invoke', json={**base,"request_id":"quota-1"})
+    second = client.post('/api/v1/model/invoke', json={**base,"request_id":"quota-2"})
+    denied_mode = client.post('/api/v1/model/invoke', json={**base,"request_id":"quota-3","cache_policy":{"mode":"exact"}})
+    assert first.status_code == 200
+    assert second.status_code == 429 and second.json()["detail"]["code"] == "PROJECT_RATE_LIMIT_EXCEEDED"
+    assert denied_mode.status_code == 403 and denied_mode.json()["detail"]["code"] == "CACHE_MODE_NOT_ALLOWED"
+    audit = client.get(f'/api/v1/projects/{created["project_id"]}/audit').json()
+    assert {item["action"] for item in audit} == {"created", "policy_updated"}

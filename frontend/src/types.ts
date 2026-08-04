@@ -1,11 +1,13 @@
 export type Metrics = {
   exact_hit: number
   semantic_hit: number
+  shadow_hit: number
   miss: number
   bypass: number
   error: number
   writes: number
   cas_conflict: number
+  quota_denied: number
   cache_entries: number
   embedding_entries: number
   sessions: number
@@ -32,6 +34,23 @@ export type IntegrationProject = {
   createdAt: string
   checkedAt: string
   rowVersion: number
+  policy: ApiProjectPolicy | null
+}
+
+export type ApiProjectPolicy = {
+  project_id: string
+  app_id: string
+  workspace_id: string
+  allowed_cache_modes: ('off'|'exact'|'exact_and_semantic'|'shadow')[]
+  default_cache_mode: 'off'|'exact'|'exact_and_semantic'|'shadow'
+  fail_mode: 'open'|'closed'
+  semantic_threshold: number
+  ttl_seconds: number
+  requests_per_minute: number
+  monthly_token_budget: number
+  policy_version: string
+  row_version: number
+  updated_at: string
 }
 
 export type ApiProject = {

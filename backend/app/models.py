@@ -150,6 +150,47 @@ class ProjectView(BaseModel):
     updated_at: datetime
 
 
+class ProjectPolicyUpdate(BaseModel):
+    expected_row_version: int = Field(ge=1)
+    allowed_cache_modes: list[Literal["off", "exact", "exact_and_semantic", "shadow"]] | None = None
+    default_cache_mode: Literal["off", "exact", "exact_and_semantic", "shadow"] | None = None
+    fail_mode: Literal["open", "closed"] | None = None
+    semantic_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    ttl_seconds: int | None = Field(default=None, ge=1, le=2_592_000)
+    requests_per_minute: int | None = Field(default=None, ge=1, le=1_000_000)
+    monthly_token_budget: int | None = Field(default=None, ge=1, le=10_000_000_000)
+
+
+class ProjectPolicyView(BaseModel):
+    project_id: str
+    app_id: str
+    workspace_id: str
+    allowed_cache_modes: list[Literal["off", "exact", "exact_and_semantic", "shadow"]]
+    default_cache_mode: Literal["off", "exact", "exact_and_semantic", "shadow"]
+    fail_mode: Literal["open", "closed"]
+    semantic_threshold: float
+    ttl_seconds: int
+    requests_per_minute: int
+    monthly_token_budget: int
+    policy_version: str
+    row_version: int
+    updated_at: datetime
+
+
+class ProjectAuditView(BaseModel):
+    audit_id: str
+    project_id: str
+    actor_subject: str
+    action: str
+    before_state: dict | None = None
+    after_state: dict
+    created_at: datetime
+
+
+class DlqReplayRequest(BaseModel):
+    idempotency_key: str = Field(min_length=1, max_length=256)
+
+
 class ModelMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str = Field(max_length=200_000)

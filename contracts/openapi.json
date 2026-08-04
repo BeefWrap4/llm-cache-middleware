@@ -194,6 +194,135 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/policy": {
+      "get": {
+        "summary": "Project Policy",
+        "operationId": "project_policy_api_v1_projects__project_id__policy_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPolicyView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Project Policy",
+        "operationId": "update_project_policy_api_v1_projects__project_id__policy_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPolicyUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPolicyView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/audit": {
+      "get": {
+        "summary": "Project Audit",
+        "operationId": "project_audit_api_v1_projects__project_id__audit_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectAuditView"
+                  },
+                  "title": "Response Project Audit Api V1 Projects  Project Id  Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cache/lookup": {
       "post": {
         "summary": "Lookup",
@@ -687,6 +816,69 @@
         }
       }
     },
+    "/api/v1/writeback/dlq": {
+      "get": {
+        "summary": "Writeback Dlq",
+        "operationId": "writeback_dlq_api_v1_writeback_dlq_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Writeback Dlq Api V1 Writeback Dlq Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/writeback/dlq:replay": {
+      "post": {
+        "summary": "Replay Writeback Dlq",
+        "operationId": "replay_writeback_dlq_api_v1_writeback_dlq_replay_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DlqReplayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Replay Writeback Dlq Api V1 Writeback Dlq Replay Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/cache-availability": {
       "put": {
         "summary": "Availability",
@@ -976,6 +1168,21 @@
           "owner_subject"
         ],
         "title": "ContextRequest"
+      },
+      "DlqReplayRequest": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Idempotency Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "idempotency_key"
+        ],
+        "title": "DlqReplayRequest"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1564,6 +1771,58 @@
         ],
         "title": "ModelUsage"
       },
+      "ProjectAuditView": {
+        "properties": {
+          "audit_id": {
+            "type": "string",
+            "title": "Audit Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "actor_subject": {
+            "type": "string",
+            "title": "Actor Subject"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "before_state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before State"
+          },
+          "after_state": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "After State"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "audit_id",
+          "project_id",
+          "actor_subject",
+          "action",
+          "after_state",
+          "created_at"
+        ],
+        "title": "ProjectAuditView"
+      },
       "ProjectCreate": {
         "properties": {
           "name": {
@@ -1601,6 +1860,217 @@
           "owner"
         ],
         "title": "ProjectCreate"
+      },
+      "ProjectPolicyUpdate": {
+        "properties": {
+          "expected_row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Row Version"
+          },
+          "allowed_cache_modes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "exact",
+                    "exact_and_semantic",
+                    "shadow"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Cache Modes"
+          },
+          "default_cache_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "exact",
+                  "exact_and_semantic",
+                  "shadow"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Cache Mode"
+          },
+          "fail_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fail Mode"
+          },
+          "semantic_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Semantic Threshold"
+          },
+          "ttl_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2592000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttl Seconds"
+          },
+          "requests_per_minute": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Per Minute"
+          },
+          "monthly_token_budget": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Token Budget"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_row_version"
+        ],
+        "title": "ProjectPolicyUpdate"
+      },
+      "ProjectPolicyView": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "app_id": {
+            "type": "string",
+            "title": "App Id"
+          },
+          "workspace_id": {
+            "type": "string",
+            "title": "Workspace Id"
+          },
+          "allowed_cache_modes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "off",
+                "exact",
+                "exact_and_semantic",
+                "shadow"
+              ]
+            },
+            "type": "array",
+            "title": "Allowed Cache Modes"
+          },
+          "default_cache_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "exact",
+              "exact_and_semantic",
+              "shadow"
+            ],
+            "title": "Default Cache Mode"
+          },
+          "fail_mode": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "title": "Fail Mode"
+          },
+          "semantic_threshold": {
+            "type": "number",
+            "title": "Semantic Threshold"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "title": "Ttl Seconds"
+          },
+          "requests_per_minute": {
+            "type": "integer",
+            "title": "Requests Per Minute"
+          },
+          "monthly_token_budget": {
+            "type": "integer",
+            "title": "Monthly Token Budget"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "app_id",
+          "workspace_id",
+          "allowed_cache_modes",
+          "default_cache_mode",
+          "fail_mode",
+          "semantic_threshold",
+          "ttl_seconds",
+          "requests_per_minute",
+          "monthly_token_budget",
+          "policy_version",
+          "row_version",
+          "updated_at"
+        ],
+        "title": "ProjectPolicyView"
       },
       "ProjectUpdate": {
         "properties": {

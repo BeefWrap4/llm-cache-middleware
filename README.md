@@ -25,8 +25,9 @@ flowchart LR
 - 精确缓存使用 Redis；语义缓存使用 RedisVL 与 BGE-M3。个性化、多轮或不在 allowlist 的请求强制 bypass。
 - 写入经 Redis Streams consumer group 异步回写，包含有限重试、DLQ、幂等键和 PostgreSQL 审计记录。
 - Session、Message、Summary、业务 State 分表保存；消息追加、摘要更新和业务状态更新分别使用 CAS，避免并发覆盖。
+- Session 支持按应用列出和按 owner 删除；消息保存服务端时间及结构化元数据，可持久化 RAG 引用或 Agent 运行摘要，重放相同 `message_id` 不重复追加。
 - 按 Token Budget 组装“摘要 + 最近消息”，摘要保存覆盖的消息序号范围和来源 digest。
-- 消费单调 `KnowledgeVersionChanged` 事件，区分重复、陈旧、连续和缺口事件；出现缺口时标记需对账，不直接越序失效。
+- 消费单调 `KnowledgeVersionChanged` 事件，区分重复、陈旧、连续和缺口事件；出现缺口时标记需对账，并通过权威版本快照执行全 namespace 失效和游标恢复，不直接越序推进。
 - 缓存故障 fail-open；History 默认 fail-closed，调用方显式允许时才无状态降级；业务 State 始终 fail-closed。
 - 提供统一 `ModelAccess v1` 入口，但不保存模型供应商密钥和模型目录；按项目允许的 `off/exact/exact_and_semantic/shadow` 模式执行缓存策略，未命中或旁路时调用企业模型网关。
 - Project 与 Policy 均由服务端 PostgreSQL 管理。策略更新使用 `row_version` CAS，包含每分钟请求上限、月度 Token 预算、TTL、语义阈值与失败策略，并记录变更前后值和操作者。

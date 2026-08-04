@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import re
 
-from .models import CacheContext, ContextRequest, LookupResponse, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, KnowledgeVersionReconcile, LookupResponse, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 
 
 def vectorize(text: str, dimension: int) -> tuple[float, ...]:
@@ -311,6 +311,13 @@ class CacheService:
         self.sessions[session.session_id] = session
         return session
 
+    def list_sessions(self, app_id: str, workspace_id: str, owner: str) -> list[Session]:
+        return sorted(
+            (item for item in self.sessions.values() if item.app_id == app_id and item.workspace_id == workspace_id and item.owner_subject == owner),
+            key=lambda item: item.session_id,
+            reverse=True,
+        )
+
     def append(self, session_id: str, message: MessageAppend) -> Session:
         if not self.history_available:
             self.metrics["history_degraded"] += 1
@@ -329,8 +336,18 @@ class CacheService:
                 raise RuntimeError("SESSION_CONFLICT")
             session.last_seq += 1
             session.row_version += 1
-            session.messages.append({"seq": session.last_seq, **message.model_dump(exclude={"expected_last_seq", "owner_subject"})})
+            session.messages.append({
+                "seq": session.last_seq,
+                "created_at": datetime.now(UTC).isoformat(),
+                **message.model_dump(exclude={"expected_last_seq", "owner_subject"}),
+            })
             return session
+
+    def delete_session(self, session_id: str, owner_subject: str) -> None:
+        with self.lock:
+            session = self.sessions[session_id]
+            self._check_owner(session, owner_subject)
+            del self.sessions[session_id]
 
     def update_summary(self, session_id: str, update: SummaryUpdate) -> Session:
         with self.lock:
@@ -426,6 +443,21 @@ class CacheService:
         self.invalidate("ops-rag", event.version_id if event.event_type == "document_withdraw" else f"kb-{last_seq}", event.event_id)
         self.version_cursors[event.kb_id] = (event.version_seq, event.version_id)
         return {"status": "applied", "last_version_seq": event.version_seq, "active_version_id": event.version_id}
+
+    def reconcile_version(self, snapshot: KnowledgeVersionReconcile) -> dict[str, object]:
+        current_seq = self.version_cursors.get(snapshot.kb_id, (0, ""))[0]
+        if snapshot.version_seq < current_seq:
+            raise RuntimeError("RECONCILE_VERSION_REGRESSION")
+        self.version_cursors[snapshot.kb_id] = (snapshot.version_seq, snapshot.version_id)
+        removed = len(self.entries)
+        self.entries.clear()
+        self.invalidation_events.add(f"reconcile:{snapshot.kb_id}:{snapshot.version_seq}:{snapshot.snapshot_digest}")
+        self.metrics["invalidated"] += removed
+        return {"status": "reconciled", "last_version_seq": snapshot.version_seq, "active_version_id": snapshot.version_id, "invalidated": removed}
+
+    def version_state(self, kb_id: str) -> dict[str, object]:
+        seq, version = self.version_cursors.get(kb_id, (0, ""))
+        return {"kb_id": kb_id, "last_version_seq": seq, "active_version_id": version, "reconciliation_required": False}
 
     def stream_status(self) -> dict[str, object]:
         return {"pending": len(self.writeback), "dlq": len(self.dlq), "lag": len(self.writeback)}

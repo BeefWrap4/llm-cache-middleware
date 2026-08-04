@@ -14,7 +14,7 @@ from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.query.filter import Tag
 from redisvl.utils.vectorize import CustomTextVectorizer
 
-from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, KnowledgeVersionReconcile, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 from .service import Session, fingerprint
 
 
@@ -78,7 +78,8 @@ class EnterpriseCacheService:
                 """
                 CREATE TABLE IF NOT EXISTS cache_messages(
                   session_id TEXT NOT NULL, seq BIGINT NOT NULL, message_id TEXT NOT NULL,
-                  role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                  role TEXT NOT NULL, content TEXT NOT NULL, metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                   PRIMARY KEY(session_id,seq), UNIQUE(session_id,message_id)
                 );
                 CREATE TABLE IF NOT EXISTS cache_policies(
@@ -124,6 +125,7 @@ class EnterpriseCacheService:
                 );
                 """
             )
+            cursor.execute("ALTER TABLE cache_messages ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb")
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS version_seq BIGINT")
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS payload_digest TEXT")
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'applied'")
@@ -516,6 +518,29 @@ class EnterpriseCacheService:
         self._cache_session(session)
         return session
 
+    def list_sessions(self, app_id: str, workspace_id: str, owner: str) -> list[Session]:
+        with self.db.cursor() as cursor:
+            cursor.execute(
+                "SELECT session_id,app_id,workspace_id,owner_subject,messages,last_seq,row_version,summary,summary_through_seq,summary_version,state,state_version,summary_covered_from_seq,summary_source_digest FROM cache_sessions WHERE app_id=%s AND workspace_id=%s AND owner_subject=%s ORDER BY updated_at DESC LIMIT 200",
+                (app_id, workspace_id, owner),
+            )
+            rows = cursor.fetchall()
+        sessions = [self._row_to_session(row) for row in rows]
+        if not sessions:
+            return sessions
+        by_id = {item.session_id: item for item in sessions}
+        with self.db.cursor() as cursor:
+            cursor.execute(
+                "SELECT session_id,seq,message_id,role,content,metadata,created_at FROM cache_messages WHERE session_id=ANY(%s) ORDER BY session_id,seq",
+                ([item.session_id for item in sessions],),
+            )
+            for session_id, seq, message_id, role, content, metadata, created_at in cursor.fetchall():
+                by_id[session_id].messages.append({
+                    "seq": int(seq), "message_id": message_id, "role": role, "content": content,
+                    "metadata": dict(metadata or {}), "created_at": created_at.isoformat(),
+                })
+        return sessions
+
     def _row_to_session(self, row: tuple[Any, ...]) -> Session:
         return Session(
             session_id=row[0], app_id=row[1], workspace_id=row[2], owner_subject=row[3],
@@ -537,10 +562,13 @@ class EnterpriseCacheService:
             raise KeyError(session_id)
         session = self._row_to_session(row)
         with self.db.cursor() as cursor:
-            cursor.execute("SELECT seq,message_id,role,content FROM cache_messages WHERE session_id=%s ORDER BY seq", (session_id,))
+            cursor.execute("SELECT seq,message_id,role,content,metadata,created_at FROM cache_messages WHERE session_id=%s ORDER BY seq", (session_id,))
             stored = cursor.fetchall()
         if stored:
-            session.messages = [{"seq": int(item[0]), "message_id": item[1], "role": item[2], "content": item[3]} for item in stored]
+            session.messages = [{
+                "seq": int(item[0]), "message_id": item[1], "role": item[2], "content": item[3],
+                "metadata": dict(item[4] or {}), "created_at": item[5].isoformat(),
+            } for item in stored]
         return session
 
     def _cache_session(self, session: Session) -> None:
@@ -579,8 +607,20 @@ class EnterpriseCacheService:
             )
             if cursor.rowcount != 1:
                 self.db.rollback(); self.metrics["cas_conflict"] += 1; raise RuntimeError("SESSION_CONFLICT")
-            cursor.execute("INSERT INTO cache_messages(session_id,seq,message_id,role,content) VALUES(%s,%s,%s,%s,%s)", (session_id, session.last_seq, message.message_id, message.role, message.content))
-        self.db.commit(); self._cache_session(session); return session
+            cursor.execute(
+                "INSERT INTO cache_messages(session_id,seq,message_id,role,content,metadata) VALUES(%s,%s,%s,%s,%s,%s::jsonb)",
+                (session_id, session.last_seq, message.message_id, message.role, message.content, json.dumps(message.metadata, ensure_ascii=False)),
+            )
+        self.db.commit(); session = self._load_session(session_id); self._cache_session(session); return session
+
+    def delete_session(self, session_id: str, owner_subject: str) -> None:
+        session = self._load_session(session_id, for_update=True)
+        self._check_owner(session, owner_subject)
+        with self.db.cursor() as cursor:
+            cursor.execute("DELETE FROM cache_messages WHERE session_id=%s", (session_id,))
+            cursor.execute("DELETE FROM cache_sessions WHERE session_id=%s", (session_id,))
+        self.db.commit()
+        self.state_redis.delete(f"session:{session_id}")
 
     def update_summary(self, session_id: str, update: SummaryUpdate) -> Session:
         if not self.history_available:
@@ -669,7 +709,7 @@ class EnterpriseCacheService:
             duplicate = cursor.fetchone()
             if duplicate:
                 self.db.rollback()
-                return {"status": "duplicate", "last_version_seq": last_seq}
+                return {"status": "gap" if duplicate[0] == "gap" else "duplicate", "last_version_seq": last_seq}
             if event.version_seq <= last_seq:
                 cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,0,%s,%s,'stale')", (event.event_id, event.version_id, event.version_seq, event.payload_digest))
                 self.db.commit()
@@ -683,6 +723,41 @@ class EnterpriseCacheService:
             cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,0,%s,%s,'applied')", (event.event_id, event.version_id, event.version_seq, event.payload_digest))
         self.db.commit()
         return {"status": "applied", "last_version_seq": event.version_seq, "active_version_id": event.version_id, "namespace_version": namespace + 1}
+
+    def reconcile_version(self, snapshot: KnowledgeVersionReconcile) -> dict[str, object]:
+        event_id = f"reconcile:{snapshot.kb_id}:{snapshot.version_seq}:{snapshot.snapshot_digest}"
+        keys: list[str] = []
+        for version_key in self.cache_redis.scan_iter("cache:version:ops-rag:*"):
+            keys.extend(str(item) for item in self.cache_redis.smembers(version_key))
+            keys.append(str(version_key))
+        if keys:
+            self.cache_redis.delete(*keys)
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT namespace_version FROM cache_version_cursor WHERE consumer='llm-cache' AND kb_id=%s FOR UPDATE", (snapshot.kb_id,))
+            row = cursor.fetchone()
+            namespace = int(row[0]) if row else 0
+            cursor.execute("SELECT last_version_seq FROM cache_version_cursor WHERE consumer='llm-cache' AND kb_id=%s", (snapshot.kb_id,))
+            current = cursor.fetchone()
+            if current and snapshot.version_seq < int(current[0]):
+                self.db.rollback()
+                raise RuntimeError("RECONCILE_VERSION_REGRESSION")
+            cursor.execute(
+                "INSERT INTO cache_version_cursor(consumer,kb_id,last_version_seq,active_version_id,namespace_version,reconciliation_required) VALUES('llm-cache',%s,%s,%s,%s,FALSE) ON CONFLICT(consumer,kb_id) DO UPDATE SET last_version_seq=excluded.last_version_seq,active_version_id=excluded.active_version_id,namespace_version=excluded.namespace_version,reconciliation_required=FALSE,updated_at=now()",
+                (snapshot.kb_id, snapshot.version_seq, snapshot.version_id, namespace + 1),
+            )
+            cursor.execute(
+                "INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,%s,%s,%s,'reconciled') ON CONFLICT(event_id) DO NOTHING",
+                (event_id, snapshot.version_id, len(keys), snapshot.version_seq, snapshot.snapshot_digest),
+            )
+        self.db.commit()
+        self.metrics["invalidated"] += len(keys)
+        return {"status": "reconciled", "last_version_seq": snapshot.version_seq, "active_version_id": snapshot.version_id, "namespace_version": namespace + 1, "invalidated": len(keys)}
+
+    def version_state(self, kb_id: str) -> dict[str, object]:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT last_version_seq,active_version_id,reconciliation_required FROM cache_version_cursor WHERE consumer='llm-cache' AND kb_id=%s", (kb_id,))
+            row = cursor.fetchone()
+        return {"kb_id": kb_id, "last_version_seq": int(row[0]) if row else 0, "active_version_id": row[1] if row else "", "reconciliation_required": bool(row[2]) if row else False}
 
     def stream_status(self) -> dict[str, object]:
         groups = self.state_redis.xinfo_groups("llm:writeback")

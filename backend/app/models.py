@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -65,6 +65,7 @@ class MessageAppend(BaseModel):
     role: Literal["user", "assistant", "tool"]
     content: str
     expected_last_seq: int = Field(ge=0)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class SummaryUpdate(BaseModel):
@@ -108,6 +109,14 @@ class KnowledgeVersionChanged(BaseModel):
     version_seq: int = Field(ge=1)
     version_id: str
     payload_digest: str
+
+
+class KnowledgeVersionReconcile(BaseModel):
+    kb_id: str
+    version_seq: int = Field(ge=1)
+    version_id: str
+    snapshot_digest: str = Field(min_length=32, max_length=128)
+    reason: Literal["event_gap", "disaster_recovery", "manual_rebuild"]
 
 
 class CachePolicyUpdate(BaseModel):

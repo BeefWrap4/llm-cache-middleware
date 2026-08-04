@@ -22,6 +22,11 @@ $health = Wait-HttpReady "http://localhost:3102/health/ready"
 $frontend = Invoke-WebRequest -UseBasicParsing "http://localhost:3102/"
 $headers = @{ Authorization = "Bearer $(Get-KeycloakToken 'ops-user' 'Ops-demo-2026!')" }
 $me = Invoke-RestMethod -Headers $headers "http://localhost:3102/api/v1/auth/me"
+$knowledgeVersion = "kb-v1"
+if ($Enterprise) {
+    $versionStateBefore = Invoke-RestMethod -Headers $headers "http://localhost:8102/internal/v1/knowledge-version-state/basestation-ops"
+    if ($versionStateBefore.active_version_id) { $knowledgeVersion = $versionStateBefore.active_version_id }
+}
 $suffix = [guid]::NewGuid().ToString("N")
 $key = "deploy-" + $suffix
 $context = @{
@@ -34,7 +39,7 @@ $context = @{
     llm_model = "Qwen2.5-VL-3B-Instruct"
     embedding_model = "BAAI/bge-m3"
     embedding_dimension = 1024
-    knowledge_version = "kb-v1"
+    knowledge_version = $knowledgeVersion
     response_format = "text"
 }
 $write = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://localhost:3102/api/v1/cache/write" `

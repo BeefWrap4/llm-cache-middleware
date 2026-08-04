@@ -8,11 +8,11 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
 from .model_gateway import ConversationGateway, DeterministicModelGateway, UpstreamModelGateway
-from .models import AvailabilityUpdate, ContextRequest, DlqReplayRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .models import AvailabilityUpdate, ContextRequest, DlqReplayRequest, InvalidateRequest, KnowledgeVersionChanged, KnowledgeVersionReconcile, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
@@ -109,6 +109,34 @@ def embedding_entries() -> int:
 def identity_scope(request: Request) -> tuple[str, str]:
     identity = trusted_identity(request)
     return (identity.workspace_id, identity.subject_id) if identity else ("demo", "local-user")
+
+
+def effective_session_owner(request: Request, requested_owner: str) -> str:
+    identity = trusted_identity(request)
+    if identity is None:
+        return requested_owner
+    if identity.service:
+        require_role(request, {"session-delegator"})
+        return requested_owner
+    if requested_owner != identity.subject_id:
+        raise HTTPException(403, {"code": "OWNER_SUBJECT_FORBIDDEN"})
+    return identity.subject_id
+
+
+def session_scope(request: Request, requested_workspace: str | None, requested_owner: str | None) -> tuple[str, str]:
+    identity = trusted_identity(request)
+    if identity is None:
+        return requested_workspace or "demo", requested_owner or "local-user"
+    if identity.service:
+        require_role(request, {"session-delegator"})
+        if not requested_workspace or not requested_owner:
+            raise HTTPException(422, {"code": "DELEGATED_SESSION_SCOPE_REQUIRED"})
+        return requested_workspace, requested_owner
+    if requested_workspace and requested_workspace != identity.workspace_id:
+        raise HTTPException(403, {"code": "WORKSPACE_FORBIDDEN"})
+    if requested_owner and requested_owner != identity.subject_id:
+        raise HTTPException(403, {"code": "OWNER_SUBJECT_FORBIDDEN"})
+    return identity.workspace_id, identity.subject_id
 
 
 @app.get("/health/live")
@@ -249,18 +277,21 @@ def invalidate(request: InvalidateRequest, http_request: Request) -> dict[str, i
     return {"invalidated": service.invalidate(request.app_id, request.knowledge_version, request.event_id)}
 
 
+@app.get("/api/v1/sessions")
+def list_sessions(request: Request, app_id: str, workspace_id: str | None = None, owner_subject: str | None = None) -> list[dict[str, object]]:
+    workspace_id, owner = session_scope(request, workspace_id, owner_subject)
+    return [vars(item) for item in service.list_sessions(app_id, workspace_id, owner)]
+
+
 @app.post("/api/v1/sessions", status_code=201)
 def create_session(request: SessionCreate, http_request: Request) -> dict[str, object]:
-    identity = trusted_identity(http_request)
-    if identity is not None and request.workspace_id != identity.workspace_id:
-        raise HTTPException(403, {"code": "WORKSPACE_FORBIDDEN"})
-    owner = effective_owner(http_request, request.owner_subject)
-    return vars(service.create_session(request.app_id, identity.workspace_id if identity else request.workspace_id, owner))
+    workspace_id, owner = session_scope(http_request, request.workspace_id, request.owner_subject)
+    return vars(service.create_session(request.app_id, workspace_id, owner))
 
 
 @app.post("/api/v1/sessions/{session_id}/messages")
 def append_message(session_id: str, request: MessageAppend, http_request: Request) -> dict[str, object]:
-    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    effective = request.model_copy(update={"owner_subject": effective_session_owner(http_request, request.owner_subject)})
     try: return vars(service.append(session_id, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
@@ -268,9 +299,23 @@ def append_message(session_id: str, request: MessageAppend, http_request: Reques
     except (ValueError, RuntimeError) as error: raise HTTPException(409, str(error)) from error
 
 
+@app.delete("/api/v1/sessions/{session_id}", status_code=204)
+def delete_session(session_id: str, http_request: Request, owner_subject: str | None = None) -> Response:
+    identity = trusted_identity(http_request)
+    requested_owner = owner_subject or (identity.subject_id if identity else "local-user")
+    owner = effective_session_owner(http_request, requested_owner)
+    try:
+        service.delete_session(session_id, owner)
+        return Response(status_code=204)
+    except KeyError:
+        raise HTTPException(404, "SESSION_NOT_FOUND") from None
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+
+
 @app.put("/api/v1/sessions/{session_id}/summary")
 def update_summary(session_id: str, request: SummaryUpdate, http_request: Request) -> dict[str, object]:
-    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    effective = request.model_copy(update={"owner_subject": effective_session_owner(http_request, request.owner_subject)})
     try: return vars(service.update_summary(session_id, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
@@ -280,7 +325,7 @@ def update_summary(session_id: str, request: SummaryUpdate, http_request: Reques
 
 @app.put("/api/v1/sessions/{session_id}/state/{key}")
 def update_state(session_id: str, key: str, request: StateUpdate, http_request: Request) -> dict[str, object]:
-    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    effective = request.model_copy(update={"owner_subject": effective_session_owner(http_request, request.owner_subject)})
     try: return vars(service.update_state(session_id, key, effective))
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
@@ -290,7 +335,7 @@ def update_state(session_id: str, key: str, request: StateUpdate, http_request: 
 
 @app.post("/api/v1/sessions/{session_id}/context")
 def context(session_id: str, request: ContextRequest, http_request: Request) -> dict[str, object]:
-    effective = request.model_copy(update={"owner_subject": effective_owner(http_request, request.owner_subject)})
+    effective = request.model_copy(update={"owner_subject": effective_session_owner(http_request, request.owner_subject)})
     try: return service.context(session_id, effective)
     except KeyError: raise HTTPException(404, "SESSION_NOT_FOUND") from None
     except PermissionError as error: raise HTTPException(403, str(error)) from error
@@ -303,8 +348,23 @@ def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": 
 
 @app.post("/internal/v1/knowledge-version-events")
 def consume_knowledge_version(event: KnowledgeVersionChanged, request: Request) -> dict[str, object]:
-    require_role(request, {"admin"})
+    require_role(request, {"admin", "knowledge-version-publisher"})
     return service.consume_version_event(event)
+
+
+@app.post("/internal/v1/knowledge-version-reconcile")
+def reconcile_knowledge_version(snapshot: KnowledgeVersionReconcile, request: Request) -> dict[str, object]:
+    require_role(request, {"admin", "knowledge-version-publisher"})
+    try:
+        return service.reconcile_version(snapshot)
+    except RuntimeError as error:
+        raise HTTPException(409, {"code": str(error)}) from error
+
+
+@app.get("/internal/v1/knowledge-version-state/{kb_id}")
+def knowledge_version_state(kb_id: str, request: Request) -> dict[str, object]:
+    require_role(request, {"admin", "knowledge-version-publisher"})
+    return service.version_state(kb_id)
 
 
 @app.get("/api/v1/writeback/status")

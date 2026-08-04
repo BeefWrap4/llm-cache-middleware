@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from app.main import app, service
 
@@ -30,6 +31,24 @@ def test_session_cas_and_owner() -> None:
     assert conflict.status_code==409
     forbidden=client.post(f'/api/v1/sessions/{sid}/messages',json={"owner_subject":"bob","message_id":"m3","role":"user","content":"read","expected_last_seq":1})
     assert forbidden.status_code==403
+
+
+def test_session_metadata_listing_and_owner_scoped_delete() -> None:
+    session=client.post('/api/v1/sessions',json={"app_id":"ops-rag","owner_subject":"local-user"}).json();sid=session["session_id"]
+    appended=client.post(
+        f'/api/v1/sessions/{sid}/messages',
+        json={"owner_subject":"local-user","message_id":"answer-1","role":"assistant","content":"answer","expected_last_seq":0,"metadata":{"answer":{"status":"grounded"}}},
+    )
+    assert appended.status_code==200
+    listed=client.get('/api/v1/sessions?app_id=ops-rag').json()
+    stored=next(item for item in listed if item["session_id"]==sid)
+    assert stored["messages"][0]["metadata"]["answer"]["status"]=="grounded"
+    assert stored["messages"][0]["created_at"]
+    with pytest.raises(PermissionError):
+        service.delete_session(sid,"bob")
+    deleted=client.delete(f'/api/v1/sessions/{sid}')
+    assert deleted.status_code==204
+    assert all(item["session_id"]!=sid for item in client.get('/api/v1/sessions?app_id=ops-rag').json())
 
 
 def test_semantic_hit_and_embedding_cache() -> None:
@@ -110,9 +129,16 @@ def test_knowledge_version_consumer_detects_gap_and_is_idempotent() -> None:
     first=client.post('/internal/v1/knowledge-version-events',json=applied).json()
     duplicate=client.post('/internal/v1/knowledge-version-events',json=applied).json()
     gap=client.post('/internal/v1/knowledge-version-events',json={**base,"event_id":"kv-4","previous_version_seq":3,"version_seq":4,"version_id":"rag-v4"}).json()
+    gap_replay=client.post('/internal/v1/knowledge-version-events',json={**base,"event_id":"kv-4","previous_version_seq":3,"version_seq":4,"version_id":"rag-v4"}).json()
     assert first["status"]=="applied"
     assert duplicate["status"]=="duplicate"
     assert gap["status"]=="gap" and gap["last_version_seq"]==2
+    assert gap_replay["status"]=="gap"
+    reconciled=client.post('/internal/v1/knowledge-version-reconcile',json={"kb_id":"basestation-ops","version_seq":4,"version_id":"rag-v4","snapshot_digest":"b"*64,"reason":"event_gap"})
+    state=client.get('/internal/v1/knowledge-version-state/basestation-ops').json()
+    regression=client.post('/internal/v1/knowledge-version-reconcile',json={"kb_id":"basestation-ops","version_seq":3,"version_id":"rag-v3","snapshot_digest":"c"*64,"reason":"manual_rebuild"})
+    assert reconciled.status_code==200 and state["last_version_seq"]==4
+    assert regression.status_code==409
 
 
 def test_project_control_plane_is_server_side_and_uses_cas() -> None:

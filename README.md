@@ -26,6 +26,12 @@ flowchart LR
 - 消费单调 `KnowledgeVersionChanged` 事件，区分重复、陈旧、连续和缺口事件；出现缺口时标记需对账，不直接越序失效。
 - 缓存故障 fail-open；History 默认 fail-closed，调用方显式允许时才无状态降级；业务 State 始终 fail-closed。
 
+## 前端工作台
+
+- 首页以“已接入项目”为主视图，支持接入、搜索、选择、暂停和启用项目，并展示负责人、环境、策略版本与知识版本。
+- 项目详情读取真实运行指标，分别展示 Cache/Search、History/Streams、PostgreSQL State 和 Writeback Pending 状态。
+- 保留流量观测、会话状态、版本失效与故障域视图；接入项目清单保存在浏览器本地，运行状态仍以服务端接口为准。
+
 ## 开发与验证
 
 ```powershell

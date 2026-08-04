@@ -60,7 +60,7 @@ npm run build
 ```powershell
 docker compose up -d --build
 powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterprise
-uv run python scripts/run_load_test.py --requests 300 --concurrency 20
+uv run python scripts/run_load_test.py --requests 1000 --concurrency 50 --warmup-requests 10 --max-p95-ms 750 --min-throughput-rps 130
 ```
 
 控制台为 `http://localhost:3102`，API 为 `http://localhost:8102`。固定集评测入口为 `uv run python scripts/run_evaluation.py`；本机负载结果保存到 `reports/load_test_latest.json`。

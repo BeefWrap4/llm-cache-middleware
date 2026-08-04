@@ -1,12 +1,34 @@
 {
-  "requests": 300,
-  "concurrency": 20,
-  "success": 300,
-  "throughput_rps": 174.686,
+  "generated_at": "2026-08-04T14:09:59.425796+00:00",
+  "environment": "single-host-docker-compose",
+  "scope": "local reproduction evidence; not a production SLO",
+  "target": "POST /api/v1/cache/lookup",
+  "warmup": {
+    "requests": 10,
+    "success": 10
+  },
+  "requests": 1000,
+  "concurrency": 50,
+  "success": 1000,
+  "error_rate": 0.0,
+  "duration_s": 5.817,
+  "throughput_rps": 171.923,
   "latency_ms": {
-    "p50": 104.433,
-    "p95": 185.072,
-    "p99": 234.199,
-    "max": 269.075
-  }
+    "p50": 248.728,
+    "p95": 540.78,
+    "p99": 714.577,
+    "max": 975.267
+  },
+  "thresholds": {
+    "max_error_rate": 0.0,
+    "max_p95_ms": 750.0,
+    "min_throughput_rps": 130.0
+  },
+  "checks": {
+    "warmup": true,
+    "error_rate": true,
+    "p95_latency": true,
+    "throughput": true
+  },
+  "passed": true
 }

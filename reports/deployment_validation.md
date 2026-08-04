@@ -1,30 +1,34 @@
 # 部署验证
 
-验证日期：2026-08-01
+验证日期：2026-08-04
+环境：Windows + Docker Desktop，单机企业还原 profile
 
-## 企业应用 profile
+## 全链路结果
 
-- `docker compose up -d --build`：后端健康，前端运行。
-- `GET http://localhost:3102/`：HTTP 200。
-- `GET /health/ready`：`ready`，profile 为 `enterprise`；RedisVL、State Redis、PostgreSQL 与模型网关均通过依赖检查。
-- `POST /api/v1/cache/write`：HTTP 202；随后 lookup 返回 `exact_hit`。
-- IAM 协议桩：Token claims 派生 workspace、subject scope 和 Session owner；请求体主体被忽略，workspace 篡改返回 403，guest scope 查询为 `miss`，未认证访问返回 401。
-- 浏览器检查：精确命中、缓存故障注入和恢复操作可用；控制台无错误；390 px 视口无横向溢出。
+- Frontend、Backend、Write-back Worker、Cache Redis/RedisVL、State Redis、PostgreSQL、Model Gateway 与 Keycloak 均通过健康检查。
+- 前端 `http://localhost:3102` 返回 HTTP 200；后端 `http://localhost:8102/health/ready` 返回 `ready`。
+- 缓存写入返回 HTTP 202，Worker 经 Redis Streams 异步回写后，查询返回 `exact_hit`；BGE-M3 近义查询返回 `semantic_hit`，本次相似度为 0.9907。
+- workspace 篡改返回 403；personalized 请求强制 `bypass`；guest scope 为 `miss`；未认证访问返回 401。
+- Session 首条消息写入成功，陈旧 CAS 返回 409；知识版本从 1 单调推进到 2，重复/陈旧/缺口事件按规则处理。
+- 固定回归集通过 60/60，覆盖精确命中、语义命中、隔离、bypass、失效和会话 CAS。
 
-## 企业 Adapter 验证
+## 负载抽样
 
-- RedisVL `v0.24.0`：在 Cache Redis 中实际创建 `llm-semantic-cache` Search 索引。
-- 缓存：真实 BGE-M3 写入后精确查询为 `exact_hit`；近义问法为 `semantic_hit`，验收脚本相似度 `0.9907`，另一次中文复测为 `0.9824`；不同 workspace 为 `miss`；personalized 上下文为 `bypass`。
-- 会话：PostgreSQL 新建 Session、追加消息和状态更新成功；陈旧 `expected_last_seq` 返回 409 `SESSION_CONFLICT`。
-- 失效：按 app/knowledge version 删除精确与语义条目，随后查询为 `miss`；同一 event ID 不重复执行。
-- 恢复：重启后端后 Redis 精确缓存仍命中，PostgreSQL Session 中的 `station_id` 仍可读取。
-- Cache/Search Redis 8.8：`PONG`，`allkeys-lru`；State Redis 8.8：`PONG`，`noeviction`、AOF 和持久化卷；PostgreSQL 18：`accepting connections`。
+命令：`uv run python scripts/run_load_test.py --requests 300 --concurrency 20`
 
-执行命令：
+| 请求 | 并发 | 成功 | 吞吐 | P50 | P95 | P99 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 300 | 20 | 300 | 174.686 req/s | 104.433 ms | 185.072 ms | 234.199 ms |
+
+原始结果见 `load_test_latest.json`。该脚本压测 lookup 路径，结果不是端到端生成吞吐或生产容量承诺。
+
+## 复现命令
 
 ```powershell
 docker compose up -d --build
 powershell -ExecutionPolicy Bypass -File scripts/verify_deployment.ps1 -Enterprise
+uv run python scripts/run_evaluation.py
+uv run python scripts/run_load_test.py --requests 300 --concurrency 20
 ```
 
-> 本轮已使用固定 revision、SHA256 校验通过的真实 BGE-M3 和本地 IAM 协议桩。相似度只对应两组验收近义句；IAM 桩只证明身份派生和隔离逻辑，不代表真实企业 SSO、生产负载或成本收益结论。
+> 身份基座为本地 Keycloak，未连接真实企业目录；近义句来自公开固定集，部署为单机 Compose。本报告不声称真实业务命中率、成本节省、多节点高可用或企业生产容量。

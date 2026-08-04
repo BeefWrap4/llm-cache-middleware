@@ -1,0 +1,3 @@
+.rail-user{border:0;background:transparent;padding:0;cursor:pointer}
+.auth-logout{border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--muted);padding:6px 9px;font-size:10px;cursor:pointer}
+.auth-logout:hover{border-color:var(--violet);color:var(--violet)}

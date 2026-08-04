@@ -9,12 +9,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
-from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
 service: Any = CacheService() if PROFILE == "local" else None
-identity_client = EnterpriseIdentityClient() if PROFILE == "enterprise" and os.getenv("IAM_URL") else None
+identity_client = EnterpriseIdentityClient() if PROFILE == "enterprise" and os.getenv("IAM_ISSUER_URL") else None
 
 
 @asynccontextmanager
@@ -36,14 +36,15 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3102", "http
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
-    protected = request.url.path.startswith("/api/v1/") and request.url.path != "/api/v1/auth/demo-session"
+    public_paths = {"/api/v1/auth/config"}
+    protected = request.url.path.startswith("/api/v1/") and request.url.path not in public_paths
     if identity_client is not None and protected:
         try:
             request.state.identity = await identity_client.verify(request.headers.get("Authorization"))
         except IdentityError as error:
             return JSONResponse(
                 status_code=error.status_code,
-                content={"detail": {"code": error.code, "retryable": error.retryable, "identity_source": "iam-stub"}},
+                content={"detail": {"code": error.code, "retryable": error.retryable, "identity_source": "keycloak-oidc"}},
             )
     return await call_next(request)
 
@@ -98,21 +99,31 @@ def live() -> dict[str, str]: return {"status": "ok"}
 
 
 @app.get("/health/ready")
-def ready() -> dict[str, object]:
+def ready() -> Any:
     dependencies = service.health() if PROFILE == "enterprise" else {"contract_adapter": "ok"}
     if identity_client is not None:
         dependencies["iam"] = identity_client.health()
-    return {"status": "ready" if service.state_available else "blocked", "profile": PROFILE, "cache_entries": cache_entries(), "sessions": session_count(), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}, "dependencies": dependencies}
+    iam_ready = identity_client is None or dependencies["iam"].get("status") == "ready"
+    status = "ready" if service.state_available and iam_ready else "blocked"
+    payload = {"status": status, "profile": PROFILE, "cache_entries": cache_entries(), "sessions": session_count(), "domains": {"cache_search": service.cache_available, "state_event_history": service.history_available, "postgres_state": service.state_available}, "dependencies": dependencies}
+    return payload if status == "ready" else JSONResponse(status_code=503, content=payload)
 
 
-@app.post("/api/v1/auth/demo-session")
-def demo_session() -> dict[str, Any]:
-    if identity_client is None or os.getenv("IDENTITY_DEMO_LOGIN") != "1":
-        raise HTTPException(404, {"code": "IDENTITY_STUB_DISABLED"})
-    try:
-        return identity_client.demo_session()
-    except IdentityError as error:
-        raise HTTPException(error.status_code, {"code": error.code, "retryable": error.retryable}) from error
+@app.get("/api/v1/auth/config")
+def auth_config() -> dict[str, str]:
+    return {
+        "authority": os.getenv("IAM_ISSUER_URL", "http://localhost:8180/realms/baseops"),
+        "client_id": os.getenv("IDENTITY_BROWSER_CLIENT_ID", "cache-console"),
+        "scope": "openid profile email",
+    }
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    identity = trusted_identity(request)
+    if identity is None:
+        raise HTTPException(401, {"code": "IDENTITY_CONTEXT_MISSING"})
+    return identity.model_dump() | {"audience": os.getenv("IDENTITY_AUDIENCE", "local"), "provider": "keycloak"}
 
 
 @app.post("/api/v1/cache/lookup", response_model=LookupResponse)
@@ -123,7 +134,9 @@ def lookup(request: LookupRequest, http_request: Request) -> LookupResponse:
 @app.post("/api/v1/cache/write", status_code=202)
 def write(request: WriteRequest, http_request: Request) -> dict[str, str]:
     effective = request.model_copy(update={"context": effective_context(http_request, request.context)})
-    try: return {"status": "accepted", "fingerprint": service.write(effective)}
+    try:
+        fingerprint = service.enqueue_write(effective) if PROFILE == "enterprise" else service.write(effective)
+        return {"status": "accepted", "fingerprint": fingerprint}
     except ValueError as error: raise HTTPException(409, str(error)) from error
 
 
@@ -183,6 +196,18 @@ def context(session_id: str, request: ContextRequest, http_request: Request) -> 
 
 @app.get("/api/v1/metrics")
 def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": cache_entries(), "embedding_entries": embedding_entries(), "sessions": session_count(), "semantic_threshold": service.semantic_threshold, "cache_available": service.cache_available, "history_available": service.history_available, "state_available": service.state_available}
+
+
+@app.post("/internal/v1/knowledge-version-events")
+def consume_knowledge_version(event: KnowledgeVersionChanged, request: Request) -> dict[str, object]:
+    require_role(request, {"admin"})
+    return service.consume_version_event(event)
+
+
+@app.get("/api/v1/writeback/status")
+def writeback_status(request: Request) -> dict[str, object]:
+    require_role(request, {"ops", "admin"})
+    return service.stream_status()
 
 
 @app.put("/api/v1/admin/cache-availability")

@@ -11,10 +11,17 @@ function Wait-HttpReady([string]$Uri, [int]$Attempts = 60) {
     }
 }
 
+function Get-KeycloakToken([string]$Username, [string]$Password) {
+    $session = Invoke-RestMethod -Method Post -Uri "http://localhost:8180/realms/baseops/protocol/openid-connect/token" `
+        -ContentType "application/x-www-form-urlencoded" `
+        -Body @{ grant_type = "password"; client_id = "qa-client"; client_secret = "qa-client-dev-secret"; username = $Username; password = $Password; scope = "openid profile email" }
+    return $session.access_token
+}
+
 $health = Wait-HttpReady "http://localhost:3102/health/ready"
 $frontend = Invoke-WebRequest -UseBasicParsing "http://localhost:3102/"
-$identitySession = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/auth/demo-session"
-$headers = @{ Authorization = "Bearer $($identitySession.access_token)" }
+$headers = @{ Authorization = "Bearer $(Get-KeycloakToken 'ops-user' 'Ops-demo-2026!')" }
+$me = Invoke-RestMethod -Headers $headers "http://localhost:3102/api/v1/auth/me"
 $suffix = [guid]::NewGuid().ToString("N")
 $key = "deploy-" + $suffix
 $context = @{
@@ -85,7 +92,7 @@ if ($Enterprise) {
         -ContentType "application/json" `
         -Body (@{ query = "How should a base station outage alarm be handled?"; context = $personalContext } | ConvertTo-Json -Depth 6)
     if ($health.profile -ne "enterprise" -or $health.dependencies.redisvl -ne "ok" -or
-        $health.dependencies.iam.status -ne "ready" -or -not $health.dependencies.iam.stub -or
+        $health.dependencies.iam.status -ne "ready" -or $health.dependencies.iam.stub -or
         $indexes -notcontains "llm-semantic-cache" -or $semantic.status -ne "semantic_hit" -or
         $semantic.similarity -lt 0.82 -or $isolatedStatus -ne 403 -or $bypass.status -ne "bypass") {
         throw "RedisVL enterprise Adapter validation failed"
@@ -93,17 +100,17 @@ if ($Enterprise) {
     $session = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/sessions" `
         -Headers $headers `
         -ContentType "application/json" `
-        -Body (@{ app_id = "deployment-check"; workspace_id = "demo"; owner_subject = "demo-user" } | ConvertTo-Json)
+        -Body (@{ app_id = "deployment-check"; workspace_id = "demo"; owner_subject = $me.subject_id } | ConvertTo-Json)
     $message = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/sessions/$($session.session_id)/messages" `
         -Headers $headers `
         -ContentType "application/json" `
-        -Body (@{ owner_subject = "demo-user"; message_id = "msg-1"; role = "user"; content = "deployment check"; expected_last_seq = 0 } | ConvertTo-Json)
+        -Body (@{ owner_subject = $me.subject_id; message_id = "msg-1"; role = "user"; content = "deployment check"; expected_last_seq = 0 } | ConvertTo-Json)
     $casStatus = 0
     try {
         Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/sessions/$($session.session_id)/messages" `
             -Headers $headers `
             -ContentType "application/json" `
-            -Body (@{ owner_subject = "demo-user"; message_id = "msg-2"; role = "user"; content = "stale"; expected_last_seq = 0 } | ConvertTo-Json) | Out-Null
+            -Body (@{ owner_subject = $me.subject_id; message_id = "msg-2"; role = "user"; content = "stale"; expected_last_seq = 0 } | ConvertTo-Json) | Out-Null
     } catch {
         $casStatus = [int]$_.Exception.Response.StatusCode
     }
@@ -111,11 +118,9 @@ if ($Enterprise) {
         -Headers $headers `
         -ContentType "application/json" `
         -Body (@{ app_id = $context.app_id; knowledge_version = $context.knowledge_version; event_id = "deploy-invalidate-$suffix" } | ConvertTo-Json)
-    $guest = Invoke-RestMethod -Method Post -Uri "http://localhost:8400/iam/v1/token" `
-        -ContentType "application/json" `
-        -Body (@{ username = "guest-user"; password = "guest-password"; audience = "cache" } | ConvertTo-Json)
+    $guestToken = Get-KeycloakToken 'viewer-user' 'Viewer-demo-2026!'
     $guestLookup = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/cache/lookup" `
-        -Headers @{ Authorization = "Bearer $($guest.access_token)" } `
+        -Headers @{ Authorization = "Bearer $guestToken" } `
         -ContentType "application/json" `
         -Body (@{ query = "How should a base station outage alarm be handled?"; context = $context } | ConvertTo-Json -Depth 6)
     $unauthorizedStatus = 0
@@ -134,7 +139,7 @@ if ($Enterprise) {
         workspace_isolation_http = $isolatedStatus
         personalized = $bypass.status
         guest_scope = $guestLookup.status
-        identity_stub = $health.dependencies.iam.stub
+        identity_provider = $health.dependencies.iam.provider
         unauthenticated_http = $unauthorizedStatus
         session_last_seq = $message.last_seq
         stale_cas_http = $casStatus

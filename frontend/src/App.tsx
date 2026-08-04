@@ -1,5 +1,6 @@
 import {FormEvent, useEffect, useMemo, useState} from 'react'
-import {api, ensureSession} from './api'
+import './auth.css'
+import {api, ensureSession, logout} from './api'
 import {Icon, type IconName} from './icons'
 import {createProject, loadProjects, saveProjects} from './projectStore'
 import type {Identity, IntegrationProject, LookupResult, Metrics, View} from './types'
@@ -115,9 +116,9 @@ export function App() {
   const total = metrics ? metrics.exact_hit + metrics.semantic_hit + metrics.miss + metrics.bypass + metrics.error : 0
 
   return <div className="product-shell">
-    <aside className="global-rail"><div className="brand-mark">BO</div><nav>{navigation.map(item => <button className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)} key={item.id}><Icon name={item.icon}/><span>{item.label}</span></button>)}</nav><div className="rail-user"><span>成</span><i className="presence-dot"/></div></aside>
+    <aside className="global-rail"><div className="brand-mark">BO</div><nav>{navigation.map(item => <button className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)} key={item.id}><Icon name={item.icon}/><span>{item.label}</span></button>)}</nav><button className="rail-user" title="退出企业登录" aria-label="退出企业登录" onClick={() => void logout()}><span>{identity?.roles[0]?.slice(0,1).toUpperCase() ?? 'U'}</span><i className="presence-dot"/></button></aside>
     <main className="product-main">
-      <header className="topbar"><div><h1>AI 应用缓存中间件</h1><p>多应用共享的缓存、会话与状态基础设施</p></div><div className="topbar-meta"><div><span>受信工作空间</span><strong>{identity?.workspace_id ?? '校验中'}</strong></div><div className={`service-state ${metrics?.state_available ? '' : 'blocked'}`}><i className="presence-dot"/><span>{metrics?.state_available ? '服务正常' : '状态面阻断'}</span></div></div></header>
+      <header className="topbar"><div><h1>AI 应用缓存中间件</h1><p>多应用共享的缓存、会话与状态基础设施</p></div><div className="topbar-meta"><div><span>受信工作空间</span><strong>{identity?.workspace_id ?? '校验中'}</strong></div><div className={`service-state ${metrics?.state_available ? '' : 'blocked'}`}><i className="presence-dot"/><span>{metrics?.state_available ? '服务正常' : '状态面阻断'}</span></div><button className="auth-logout" onClick={() => void logout()}>退出</button></div></header>
       {error ? <div className="toast error" role="alert">{error}<button onClick={() => setError('')}>×</button></div> : null}
       {notice ? <div className="toast success" role="status">{notice}<button onClick={() => setNotice('')}>×</button></div> : null}
       {view === 'projects' ? <ProjectsView projects={filteredProjects} selected={selected} metrics={metrics} streamStatus={streamStatus} search={search} query={query} result={lookupResult} busy={busy} onSearch={setSearch} onSelect={setSelectedId} onCreate={() => setShowCreate(true)} onToggle={toggleProject} onRefresh={() => void execute(refresh)} onQuery={setQuery} onLookup={testLookup} onWrite={writeCache}/> : null}

@@ -1,11 +1,13 @@
 # AI 应用缓存中间件
 
-面向企业 LLM、RAG 与 Agent 应用的多租户缓存和会话状态中间件。仓库包含 React 控制台、FastAPI API、Redis/RedisVL、Redis Streams 回写 Worker、PostgreSQL Session/摘要/状态，以及 IAM 协议桩适配。
+统一身份与策略控制平面：[BeefWrap4/enterprise-access-control](https://github.com/BeefWrap4/enterprise-access-control)。
+
+面向企业 LLM、RAG 与 Agent 应用的多租户缓存和会话状态中间件。仓库包含 React 控制台、FastAPI API、Redis/RedisVL、Redis Streams 回写 Worker、PostgreSQL Session/摘要/状态，以及 Keycloak OIDC 身份接入。
 
 ```mermaid
 flowchart LR
   APP[LLM / RAG / Agent] --> API[Cache API]
-  API --> IAM[企业 IAM / 协议桩]
+  API --> IAM[Keycloak OIDC / SSO]
   API --> EXACT[(Redis 精确缓存)]
   API --> VECTOR[(RedisVL 语义缓存)]
   API --> STATE[(Redis 状态)]
@@ -32,6 +34,12 @@ flowchart LR
 - 项目详情读取真实运行指标，分别展示 Cache/Search、History/Streams、PostgreSQL State 和 Writeback Pending 状态。
 - 保留流量观测、会话状态、版本失效与故障域视图；接入项目清单保存在浏览器本地，运行状态仍以服务端接口为准。
 
+## 身份与权限
+
+- 浏览器使用 Authorization Code + PKCE；后端只使用校验后的 `sub/workspace/roles/clearance`，调用方不能用请求体覆盖身份。
+- 缓存指纹加入可信 subject scope；跨 Workspace 请求直接拒绝，Session owner 必须等于 Token subject，避免共享缓存和会话状态串租户。
+- 本地统一控制平面和正负向验证方式见 [docs/enterprise-access-control.md](docs/enterprise-access-control.md)。
+
 ## 开发与验证
 
 ```powershell
@@ -54,7 +62,7 @@ uv run python scripts/run_load_test.py --requests 300 --concurrency 20
 
 ## 证据边界
 
-固定近义句用于验证精确/语义命中、隔离和失效机制，不代表企业业务命中率或成本节省。IAM 是协议桩；单机 Compose 不代表 Redis/PostgreSQL 高可用和正式容量。上游组件与改造边界见 [UPSTREAM.md](UPSTREAM.md)。
+固定近义句用于验证精确/语义命中、隔离和失效机制，不代表企业业务命中率或成本节省。Keycloak 为本地可运行身份基座，但未连接真实企业目录；单机 Compose 不代表 Redis/PostgreSQL 高可用和正式容量。上游组件与改造边界见 [UPSTREAM.md](UPSTREAM.md)。
 
 ## License
 

@@ -16,7 +16,7 @@ class TrustedIdentity:
     claim_version: str
     expires_at: int
     service: bool
-    stub: bool
+    stub: bool = False
 
     def model_dump(self) -> dict[str, Any]:
         return asdict(self)
@@ -31,25 +31,15 @@ class IdentityError(RuntimeError):
 
 
 class EnterpriseIdentityClient:
+    """Keycloak OIDC adapter. APIs trust claims returned by authenticated introspection only."""
+
     def __init__(self) -> None:
-        self.base_url = os.environ["IAM_URL"].rstrip("/")
+        self.issuer_url = os.environ["IAM_ISSUER_URL"].rstrip("/")
+        self.backchannel_url = os.getenv("IAM_BACKCHANNEL_URL", self.issuer_url).rstrip("/")
         self.audience = os.environ["IDENTITY_AUDIENCE"]
         self.client_id = os.environ["IAM_CLIENT_ID"]
         self.client_secret = os.environ["IAM_CLIENT_SECRET"]
         self._async_client: httpx.AsyncClient | None = None
-
-    def demo_session(self, username: str = "demo-user", password: str = "demo-password") -> dict[str, Any]:
-        try:
-            response = httpx.post(
-                f"{self.base_url}/iam/v1/token",
-                json={"username": username, "password": password, "audience": self.audience},
-                timeout=10.0,
-            )
-        except httpx.HTTPError as error:
-            raise IdentityError(503, "IAM_UNAVAILABLE", retryable=True) from error
-        if response.status_code != 200:
-            raise IdentityError(response.status_code, "IAM_LOGIN_REJECTED")
-        return response.json()
 
     async def verify(self, authorization: str | None) -> TrustedIdentity:
         if not authorization or not authorization.startswith("Bearer "):
@@ -59,31 +49,32 @@ class EnterpriseIdentityClient:
             if self._async_client is None:
                 self._async_client = httpx.AsyncClient(timeout=10.0)
             response = await self._async_client.post(
-                f"{self.base_url}/iam/v1/introspect",
-                json={
-                    "token": token,
-                    "audience": self.audience,
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                },
+                f"{self.backchannel_url}/protocol/openid-connect/token/introspect",
+                data={"token": token, "token_type_hint": "access_token"},
+                auth=(self.client_id, self.client_secret),
             )
         except httpx.HTTPError as error:
             raise IdentityError(503, "IAM_UNAVAILABLE", retryable=True) from error
         if response.status_code != 200:
-            raise IdentityError(503 if response.status_code >= 500 else response.status_code, "IAM_INTROSPECTION_FAILED", retryable=response.status_code >= 500)
+            raise IdentityError(503 if response.status_code >= 500 else 401, "IAM_INTROSPECTION_FAILED", retryable=response.status_code >= 500)
         claims = response.json()
         if not claims.get("active"):
             raise IdentityError(401, "IDENTITY_TOKEN_INACTIVE")
+        audience = claims.get("aud", [])
+        audiences = [audience] if isinstance(audience, str) else list(audience)
+        if self.audience not in audiences:
+            raise IdentityError(403, "IDENTITY_AUDIENCE_MISMATCH")
         try:
+            realm_access = claims.get("realm_access") or {}
+            roles = realm_access.get("roles") or claims.get("roles") or []
             return TrustedIdentity(
-                subject_id=str(claims["subject_id"]),
+                subject_id=str(claims["sub"]),
                 workspace_id=str(claims["workspace_id"]),
-                roles=[str(role) for role in claims["roles"]],
+                roles=sorted({str(role) for role in roles}),
                 clearance=int(claims["clearance"]),
-                claim_version=str(claims["claim_version"]),
-                expires_at=int(claims["expires_at"]),
-                service=bool(claims["service"]),
-                stub=bool(claims["stub"]),
+                claim_version=str(claims.get("claim_version", "keycloak")),
+                expires_at=int(claims["exp"]),
+                service=str(claims.get("preferred_username", "")).startswith("service-account-"),
             )
         except (KeyError, TypeError, ValueError) as error:
             raise IdentityError(503, "IAM_CLAIMS_INVALID") from error
@@ -95,9 +86,9 @@ class EnterpriseIdentityClient:
 
     def health(self) -> dict[str, Any]:
         try:
-            response = httpx.get(f"{self.base_url}/health/ready", timeout=5.0)
+            response = httpx.get(f"{self.backchannel_url}/.well-known/openid-configuration", timeout=5.0)
             response.raise_for_status()
             body = response.json()
-            return {"status": body["status"], "stub": body.get("stub", False), "dataset_version": body.get("dataset_version")}
+            return {"status": "ready", "provider": "keycloak", "issuer": body["issuer"], "stub": False}
         except (httpx.HTTPError, KeyError, ValueError) as error:
-            return {"status": "unavailable", "stub": True, "error": type(error).__name__}
+            return {"status": "unavailable", "provider": "keycloak", "stub": False, "error": type(error).__name__}

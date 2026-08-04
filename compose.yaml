@@ -24,6 +24,20 @@ services:
     build: ./frontend
     ports: ["3102:80"]
     depends_on: {backend: {condition: service_healthy}}
+  writeback-worker:
+    build: {context: ., dockerfile: backend/Dockerfile}
+    command: ["python", "-m", "app.worker"]
+    environment:
+      REDIS_CACHE_URL: redis://redis-cache:6379/0
+      REDIS_STATE_URL: redis://redis-state:6379/0
+      POSTGRES_DSN: postgresql://postgres:cache@postgres:5432/cache
+      MODEL_GATEWAY_URL: http://host.docker.internal:8201
+      SEMANTIC_SIMILARITY_THRESHOLD: "0.82"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      redis-cache: {condition: service_healthy}
+      redis-state: {condition: service_healthy}
+      postgres: {condition: service_healthy}
   redis-cache:
     image: redis:8.8-alpine@sha256:8096655e437712b07503796fb64d81359256cfcff0ab29d95a7da72863786efb
     command: ["redis-server", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]

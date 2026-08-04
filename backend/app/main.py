@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
-from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
@@ -123,7 +123,9 @@ def lookup(request: LookupRequest, http_request: Request) -> LookupResponse:
 @app.post("/api/v1/cache/write", status_code=202)
 def write(request: WriteRequest, http_request: Request) -> dict[str, str]:
     effective = request.model_copy(update={"context": effective_context(http_request, request.context)})
-    try: return {"status": "accepted", "fingerprint": service.write(effective)}
+    try:
+        fingerprint = service.enqueue_write(effective) if PROFILE == "enterprise" else service.write(effective)
+        return {"status": "accepted", "fingerprint": fingerprint}
     except ValueError as error: raise HTTPException(409, str(error)) from error
 
 
@@ -183,6 +185,18 @@ def context(session_id: str, request: ContextRequest, http_request: Request) -> 
 
 @app.get("/api/v1/metrics")
 def metrics() -> dict[str, object]: return {**service.metrics, "cache_entries": cache_entries(), "embedding_entries": embedding_entries(), "sessions": session_count(), "semantic_threshold": service.semantic_threshold, "cache_available": service.cache_available, "history_available": service.history_available, "state_available": service.state_available}
+
+
+@app.post("/internal/v1/knowledge-version-events")
+def consume_knowledge_version(event: KnowledgeVersionChanged, request: Request) -> dict[str, object]:
+    require_role(request, {"admin"})
+    return service.consume_version_event(event)
+
+
+@app.get("/api/v1/writeback/status")
+def writeback_status(request: Request) -> dict[str, object]:
+    require_role(request, {"ops", "admin"})
+    return service.stream_status()
 
 
 @app.put("/api/v1/admin/cache-availability")

@@ -1,0 +1,12 @@
+{
+  "requests": 300,
+  "concurrency": 20,
+  "success": 300,
+  "throughput_rps": 115.91,
+  "latency_ms": {
+    "p50": 90.321,
+    "p95": 1112.097,
+    "p99": 1229.819,
+    "max": 1268.345
+  }
+}

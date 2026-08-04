@@ -88,3 +88,28 @@ def test_write_idempotency_rejects_payload_reuse() -> None:
     assert first.status_code==202 and replay.status_code==202
     assert first.json()["fingerprint"]==replay.json()["fingerprint"]
     assert conflict.status_code==409
+
+
+def test_context_enforces_token_budget_and_summary_provenance() -> None:
+    session=client.post('/api/v1/sessions',json={"owner_subject":"budget-user"}).json();sid=session["session_id"]
+    seq=0
+    for index in range(5):
+        response=client.post(f'/api/v1/sessions/{sid}/messages',json={"owner_subject":"budget-user","message_id":f"budget-{index}","role":"user","content":"很长的基站上下文"*80,"expected_last_seq":seq})
+        seq=response.json()["last_seq"]
+    summary=client.put(f'/api/v1/sessions/{sid}/summary',json={"owner_subject":"budget-user","summary":"前两条消息摘要","through_seq":2,"covered_from_seq":1,"expected_summary_version":0}).json()
+    assert summary["summary_source_digest"]
+    context=client.post(f'/api/v1/sessions/{sid}/context',json={"owner_subject":"budget-user","token_budget":128}).json()
+    assert context["truncated"] is True
+    assert context["summary_covered_from_seq"]==1 and context["summary_through_seq"]==2
+
+
+def test_knowledge_version_consumer_detects_gap_and_is_idempotent() -> None:
+    service.version_cursors.clear();service.invalidation_events.clear()
+    base={"event_type":"index_activate","kb_id":"basestation-ops","payload_digest":"a"*64}
+    applied={**base,"event_id":"kv-1","previous_version_seq":1,"version_seq":2,"version_id":"rag-v2"}
+    first=client.post('/internal/v1/knowledge-version-events',json=applied).json()
+    duplicate=client.post('/internal/v1/knowledge-version-events',json=applied).json()
+    gap=client.post('/internal/v1/knowledge-version-events',json={**base,"event_id":"kv-4","previous_version_seq":3,"version_seq":4,"version_id":"rag-v4"}).json()
+    assert first["status"]=="applied"
+    assert duplicate["status"]=="duplicate"
+    assert gap["status"]=="gap" and gap["last_version_seq"]==2

@@ -33,10 +33,14 @@ def similarity(left: tuple[float, ...], right: tuple[float, ...]) -> float:
 
 def fingerprint(query: str, context: CacheContext) -> str:
     canonical = "|".join([
-        context.app_id, context.workspace_id, context.subject_scope, context.context_mode,
+        context.app_id, context.tenant_id, context.org_id, context.workspace_id, context.subject_scope,
+        context.rbac_summary, context.context_mode,
         context.context_digest, context.prompt_version, context.llm_model,
-        context.embedding_model, str(context.embedding_dimension), context.knowledge_version,
-        context.response_format, " ".join(query.lower().split()),
+        context.llm_revision, context.llm_params_digest, context.embedding_model,
+        context.embedding_revision, str(context.embedding_dimension), context.embedding_normalization,
+        context.distance_metric, context.knowledge_version, str(context.knowledge_version_seq),
+        context.response_format, context.output_schema_digest, context.policy_version,
+        str(context.namespace_version), " ".join(query.lower().split()),
     ])
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -63,6 +67,8 @@ class Session:
     summary: str | None = None
     summary_through_seq: int = 0
     summary_version: int = 0
+    summary_covered_from_seq: int = 1
+    summary_source_digest: str | None = None
     state: dict[str, str | int | float | bool] = field(default_factory=dict)
     state_version: int = 0
 
@@ -73,6 +79,9 @@ class CacheService:
         self.embedding_cache: dict[str, tuple[float, ...]] = {}
         self.write_ids: dict[str, tuple[str, str]] = {}
         self.invalidation_events: set[str] = set()
+        self.version_cursors: dict[str, tuple[int, str]] = {}
+        self.writeback: list[dict[str, object]] = []
+        self.dlq: list[dict[str, object]] = []
         self.sessions: dict[str, Session] = {}
         self.lock = threading.RLock()
         self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated")}
@@ -82,7 +91,7 @@ class CacheService:
         self.state_available = True
 
     def _embedding(self, text: str, context: CacheContext) -> tuple[float, ...]:
-        key = hashlib.sha256(f"{context.embedding_model}|{context.embedding_dimension}|{text}".encode()).hexdigest()
+        key = hashlib.sha256(f"{context.embedding_model}|{context.embedding_revision}|{context.embedding_dimension}|{context.embedding_normalization}|query|{text}".encode()).hexdigest()
         value = self.embedding_cache.get(key)
         if value is None:
             value = vectorize(text, context.embedding_dimension)
@@ -96,13 +105,17 @@ class CacheService:
     @staticmethod
     def _same_scope(a: CacheContext, b: CacheContext) -> bool:
         return (
-            a.app_id, a.workspace_id, a.subject_scope, a.context_mode, a.context_digest,
+            a.app_id, a.tenant_id, a.org_id, a.workspace_id, a.subject_scope, a.rbac_summary, a.context_mode, a.context_digest,
             a.prompt_version, a.llm_model, a.embedding_model, a.embedding_dimension,
-            a.knowledge_version, a.response_format,
+            a.llm_revision, a.llm_params_digest, a.embedding_revision, a.embedding_normalization,
+            a.distance_metric, a.knowledge_version, a.knowledge_version_seq, a.response_format,
+            a.output_schema_digest, a.policy_version, a.namespace_version,
         ) == (
-            b.app_id, b.workspace_id, b.subject_scope, b.context_mode, b.context_digest,
+            b.app_id, b.tenant_id, b.org_id, b.workspace_id, b.subject_scope, b.rbac_summary, b.context_mode, b.context_digest,
             b.prompt_version, b.llm_model, b.embedding_model, b.embedding_dimension,
-            b.knowledge_version, b.response_format,
+            b.llm_revision, b.llm_params_digest, b.embedding_revision, b.embedding_normalization,
+            b.distance_metric, b.knowledge_version, b.knowledge_version_seq, b.response_format,
+            b.output_schema_digest, b.policy_version, b.namespace_version,
         )
 
     def lookup(self, query: str, context: CacheContext) -> LookupResponse:
@@ -194,6 +207,10 @@ class CacheService:
             session.summary = update.summary
             session.summary_through_seq = update.through_seq
             session.summary_version += 1
+            session.summary_covered_from_seq = update.covered_from_seq
+            session.summary_source_digest = update.source_digest or hashlib.sha256(
+                "|".join(str(item) for item in session.messages if update.covered_from_seq <= int(item["seq"]) <= update.through_seq).encode()
+            ).hexdigest()
             session.row_version += 1
             return session
 
@@ -226,8 +243,22 @@ class CacheService:
                 raise ConnectionError("SESSION_HISTORY_UNAVAILABLE")
             return {"session_id": session_id, "context_degraded": True, "summary": None, "messages": [], "state": session.state, "state_version": session.state_version, "context_digest": "stateless"}
         messages = [item for item in session.messages if int(item["seq"]) > session.summary_through_seq]
+        used = len(session.summary or "")
+        selected: list[dict[str, object]] = []
+        for item in reversed(messages):
+            cost = max(1, len(str(item["content"])) // 2)
+            if selected and used + cost > request.token_budget:
+                break
+            if not selected and cost > request.token_budget:
+                clipped = dict(item)
+                clipped["content"] = str(item["content"])[-request.token_budget * 2:]
+                selected.append(clipped)
+                break
+            selected.append(item)
+            used += cost
+        messages = list(reversed(selected))
         digest_source = f"{session.summary}|{messages}|{session.state}|{session.summary_version}|{session.state_version}"
-        return {"session_id": session_id, "context_degraded": False, "summary": session.summary, "messages": messages, "state": session.state, "state_version": session.state_version, "context_digest": hashlib.sha256(digest_source.encode()).hexdigest()}
+        return {"session_id": session_id, "context_degraded": False, "summary": session.summary, "summary_covered_from_seq": session.summary_covered_from_seq, "summary_through_seq": session.summary_through_seq, "summary_source_digest": session.summary_source_digest, "messages": messages, "truncated": len(messages) < len([item for item in session.messages if int(item["seq"]) > session.summary_through_seq]), "token_budget": request.token_budget, "state": session.state, "state_version": session.state_version, "context_digest": hashlib.sha256(digest_source.encode()).hexdigest()}
 
     @staticmethod
     def _check_owner(session: Session, owner_subject: str) -> None:
@@ -244,3 +275,19 @@ class CacheService:
             self.invalidation_events.add(event_id)
             self.metrics["invalidated"] += len(keys)
         return len(keys)
+
+    def consume_version_event(self, event) -> dict[str, object]:
+        if event.event_id in self.invalidation_events:
+            return {"status": "duplicate", "last_version_seq": self.version_cursors.get(event.kb_id, (0, ""))[0]}
+        last_seq, _ = self.version_cursors.get(event.kb_id, (event.previous_version_seq, ""))
+        if event.version_seq <= last_seq:
+            self.invalidation_events.add(event.event_id)
+            return {"status": "stale", "last_version_seq": last_seq}
+        if event.previous_version_seq != last_seq or event.version_seq != last_seq + 1:
+            return {"status": "gap", "last_version_seq": last_seq, "received_version_seq": event.version_seq}
+        self.invalidate("ops-rag", event.version_id if event.event_type == "document_withdraw" else f"kb-{last_seq}", event.event_id)
+        self.version_cursors[event.kb_id] = (event.version_seq, event.version_id)
+        return {"status": "applied", "last_version_seq": event.version_seq, "active_version_id": event.version_id}
+
+    def stream_status(self) -> dict[str, object]:
+        return {"pending": len(self.writeback), "dlq": len(self.dlq), "lag": len(self.writeback)}

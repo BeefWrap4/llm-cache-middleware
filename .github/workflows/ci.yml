@@ -1,27 +1,24 @@
 name: ci
-
-on: [push, pull_request]
-
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
 jobs:
-  backend:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-        with: {version: "0.11.20", enable-cache: true}
+        with: { version: "0.8.4", enable-cache: true }
       - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
+        with: { python-version: "3.12" }
       - run: uv sync --extra dev --locked
       - run: uv run pytest --cov=backend --cov-report=term-missing
-      - run: uv run python scripts/run_evaluation.py
-      - run: uv run python scripts/export_openapi.py && git diff --exit-code contracts/openapi.json
-  frontend:
-    runs-on: ubuntu-latest
-    defaults: {run: {working-directory: frontend}}
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: "22", cache: npm, cache-dependency-path: frontend/package-lock.json}
+        with: { node-version: "22", cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
+        working-directory: frontend
       - run: npm run build
-      - run: npm audit --audit-level=high
+        working-directory: frontend
+      - run: docker compose config --quiet

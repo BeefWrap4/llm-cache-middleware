@@ -14,7 +14,7 @@ from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.query.filter import Tag
 from redisvl.utils.vectorize import CustomTextVectorizer
 
-from .models import CacheContext, ContextRequest, MessageAppend, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, StateUpdate, SummaryUpdate, WriteRequest
 from .service import Session, fingerprint
 
 
@@ -33,6 +33,11 @@ class EnterpriseCacheService:
         self.state_available = True
         self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated")}
         self._migrate()
+        try:
+            self.state_redis.xgroup_create("llm:writeback", "cache-writers", id="0", mkstream=True)
+        except redis.ResponseError as error:
+            if "BUSYGROUP" not in str(error):
+                raise
         vectorizer = CustomTextVectorizer(self._embedding_uncached, embed_many=self._embedding_many_uncached)
         self.semantic = SemanticCache(
             name=os.getenv("REDISVL_CACHE_INDEX", "llm-semantic-cache"),
@@ -67,6 +72,40 @@ class EnterpriseCacheService:
                 );
                 """
             )
+            cursor.execute("ALTER TABLE cache_sessions ADD COLUMN IF NOT EXISTS summary_covered_from_seq INTEGER NOT NULL DEFAULT 1")
+            cursor.execute("ALTER TABLE cache_sessions ADD COLUMN IF NOT EXISTS summary_source_digest TEXT")
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cache_messages(
+                  session_id TEXT NOT NULL, seq BIGINT NOT NULL, message_id TEXT NOT NULL,
+                  role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                  PRIMARY KEY(session_id,seq), UNIQUE(session_id,message_id)
+                );
+                CREATE TABLE IF NOT EXISTS cache_policies(
+                  app_id TEXT PRIMARY KEY, semantic_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                  allowed_context_modes JSONB NOT NULL DEFAULT '[\"context_free\",\"shared\"]'::jsonb,
+                  exact_ttl_seconds INTEGER NOT NULL DEFAULT 600,
+                  semantic_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.82,
+                  policy_version TEXT NOT NULL DEFAULT 'policy-v1', updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS cache_version_cursor(
+                  consumer TEXT NOT NULL, kb_id TEXT NOT NULL, last_version_seq BIGINT NOT NULL,
+                  active_version_id TEXT NOT NULL, namespace_version BIGINT NOT NULL,
+                  reconciliation_required BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                  PRIMARY KEY(consumer,kb_id)
+                );
+                CREATE TABLE IF NOT EXISTS cache_writeback_audit(
+                  idempotency_key TEXT PRIMARY KEY, request_digest TEXT NOT NULL, status TEXT NOT NULL,
+                  payload JSONB NOT NULL, fingerprint TEXT, attempt INTEGER NOT NULL DEFAULT 0,
+                  error_code TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                """
+            )
+            cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS version_seq BIGINT")
+            cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS payload_digest TEXT")
+            cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'applied'")
+            cursor.execute("INSERT INTO cache_policies(app_id) VALUES('ops-rag') ON CONFLICT(app_id) DO NOTHING")
+            cursor.execute("INSERT INTO cache_version_cursor(consumer,kb_id,last_version_seq,active_version_id,namespace_version) VALUES('llm-cache','basestation-ops',1,'kb-v1',1) ON CONFLICT(consumer,kb_id) DO NOTHING")
         self.db.commit()
 
     def _embedding_uncached(self, text: str) -> list[float]:
@@ -80,7 +119,7 @@ class EnterpriseCacheService:
         return [[float(item) for item in vector] for vector in response.json()["vectors"]]
 
     def _embedding(self, text: str, context: CacheContext) -> list[float]:
-        key = "embedding:" + hashlib.sha256(f"{context.embedding_model}|{text}".encode()).hexdigest()
+        key = "embedding:" + hashlib.sha256(f"{context.embedding_model}|{context.embedding_revision}|{context.embedding_dimension}|{context.embedding_normalization}|query|{text}".encode()).hexdigest()
         cached = self.cache_redis.get(key)
         if cached:
             return list(json.loads(cached))
@@ -91,21 +130,50 @@ class EnterpriseCacheService:
     @staticmethod
     def _scope(context: CacheContext) -> str:
         canonical = "|".join([
-            context.app_id, context.workspace_id, context.subject_scope, context.context_mode,
-            context.context_digest, context.prompt_version, context.llm_model,
-            context.embedding_model, str(context.embedding_dimension), context.knowledge_version,
-            context.response_format,
+            context.app_id, context.tenant_id, context.org_id, context.workspace_id, context.subject_scope,
+            context.rbac_summary, context.context_mode, context.context_digest, context.prompt_version,
+            context.llm_model, context.llm_revision, context.llm_params_digest,
+            context.embedding_model, context.embedding_revision, str(context.embedding_dimension),
+            context.embedding_normalization, context.distance_metric, context.knowledge_version,
+            str(context.knowledge_version_seq), context.response_format, context.output_schema_digest,
+            context.policy_version, str(context.namespace_version),
         ])
         return hashlib.sha256(canonical.encode()).hexdigest()
+
+    def _resolved_context(self, context: CacheContext) -> CacheContext:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT semantic_enabled,allowed_context_modes,semantic_threshold,policy_version FROM cache_policies WHERE app_id=%s", (context.app_id,))
+            policy = cursor.fetchone()
+            cursor.execute("SELECT last_version_seq,active_version_id,namespace_version,reconciliation_required FROM cache_version_cursor WHERE consumer='llm-cache' AND kb_id='basestation-ops'")
+            version = cursor.fetchone()
+        updates: dict[str, Any] = {}
+        if policy:
+            updates["policy_version"] = str(policy[3])
+        if version:
+            if bool(version[3]):
+                raise RuntimeError("KNOWLEDGE_VERSION_RECONCILIATION_REQUIRED")
+            updates.update(knowledge_version_seq=int(version[0]), knowledge_version=str(version[1]), namespace_version=int(version[2]))
+        return context.model_copy(update=updates)
+
+    def _semantic_allowed(self, context: CacheContext) -> bool:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT semantic_enabled,allowed_context_modes FROM cache_policies WHERE app_id=%s", (context.app_id,))
+            row = cursor.fetchone()
+        return bool(row and row[0] and context.context_mode in list(row[1]))
 
     def lookup(self, query: str, context: CacheContext):
         from .models import LookupResponse
 
+        try:
+            context = self._resolved_context(context)
+        except RuntimeError:
+            self.metrics["error"] += 1
+            return LookupResponse(status="error", fingerprint=fingerprint(query, context), reason="KNOWLEDGE_VERSION_RECONCILIATION_REQUIRED")
         key = fingerprint(query, context)
         if not self.cache_available:
             self.metrics["error"] += 1
             return LookupResponse(status="error", fingerprint=key, reason="RESULT_CACHE_UNAVAILABLE")
-        if context.context_mode in {"multiturn", "personalized"}:
+        if context.context_mode in {"multiturn", "personalized"} or not self._semantic_allowed(context):
             self.metrics["bypass"] += 1
             return LookupResponse(status="bypass", fingerprint=key, reason="CONTEXT_NOT_SHAREABLE")
         exact = self.cache_redis.get(f"cache:exact:{key}")
@@ -128,6 +196,7 @@ class EnterpriseCacheService:
         return LookupResponse(status="miss", fingerprint=key)
 
     def write(self, request: WriteRequest) -> str:
+        request = request.model_copy(update={"context": self._resolved_context(request.context)})
         if request.context.context_mode not in {"context_free", "shared"}:
             raise ValueError("CACHE_WRITE_NOT_SHAREABLE")
         key = fingerprint(request.query, request.context)
@@ -164,6 +233,58 @@ class EnterpriseCacheService:
         self.metrics["writes"] += 1
         return key
 
+    def enqueue_write(self, request: WriteRequest) -> str:
+        request = request.model_copy(update={"context": self._resolved_context(request.context)})
+        request_digest = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
+        with self.db.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO cache_writeback_audit(idempotency_key,request_digest,status,payload) VALUES(%s,%s,'queued',%s) ON CONFLICT(idempotency_key) DO NOTHING",
+                (request.idempotency_key, request_digest, json.dumps(request.model_dump(mode="json"))),
+            )
+            if cursor.rowcount != 1:
+                cursor.execute("SELECT request_digest,fingerprint FROM cache_writeback_audit WHERE idempotency_key=%s", (request.idempotency_key,))
+                previous = cursor.fetchone()
+                self.db.rollback()
+                if previous[0] != request_digest:
+                    raise ValueError("IDEMPOTENCY_CONFLICT")
+                return str(previous[1] or fingerprint(request.query, request.context))
+        self.db.commit()
+        self.state_redis.xadd("llm:writeback", {"idempotency_key": request.idempotency_key, "attempt": 0}, maxlen=100_000, approximate=True)
+        return fingerprint(request.query, request.context)
+
+    def process_writeback_next(self, consumer: str, block_ms: int = 2_000) -> int:
+        records = self.state_redis.xreadgroup("cache-writers", consumer, {"llm:writeback": ">"}, count=1, block=block_ms)
+        if not records:
+            return 0
+        for _, messages in records:
+            for message_id, fields in messages:
+                key = str(fields["idempotency_key"])
+                attempt = int(fields.get("attempt", 0)) + 1
+                with self.db.cursor() as cursor:
+                    cursor.execute("SELECT payload FROM cache_writeback_audit WHERE idempotency_key=%s", (key,))
+                    row = cursor.fetchone()
+                if not row:
+                    self.state_redis.xack("llm:writeback", "cache-writers", message_id)
+                    continue
+                try:
+                    result = self.write(WriteRequest.model_validate(dict(row[0])))
+                    with self.db.cursor() as cursor:
+                        cursor.execute("UPDATE cache_writeback_audit SET status='completed',fingerprint=%s,attempt=%s,error_code=NULL,updated_at=now() WHERE idempotency_key=%s", (result, attempt, key))
+                    self.db.commit()
+                except Exception as error:
+                    if attempt >= 3:
+                        self.state_redis.xadd("llm:writeback:dlq", {"idempotency_key": key, "attempt": attempt, "error_code": type(error).__name__})
+                        status = "dead_letter"
+                    else:
+                        self.state_redis.xadd("llm:writeback", {"idempotency_key": key, "attempt": attempt})
+                        status = "retrying"
+                    with self.db.cursor() as cursor:
+                        cursor.execute("UPDATE cache_writeback_audit SET status=%s,attempt=%s,error_code=%s,updated_at=now() WHERE idempotency_key=%s", (status, attempt, type(error).__name__ + ":" + str(error), key))
+                    self.db.commit()
+                finally:
+                    self.state_redis.xack("llm:writeback", "cache-writers", message_id)
+        return 1
+
     def create_session(self, app_id: str, workspace_id: str, owner: str) -> Session:
         session = Session(f"ses_{uuid.uuid4().hex[:12]}", app_id, workspace_id, owner)
         with self.db.cursor() as cursor:
@@ -181,19 +302,26 @@ class EnterpriseCacheService:
             messages=list(row[4]), last_seq=int(row[5]), row_version=int(row[6]),
             summary=row[7], summary_through_seq=int(row[8]), summary_version=int(row[9]),
             state=dict(row[10]), state_version=int(row[11]),
+            summary_covered_from_seq=int(row[12]), summary_source_digest=row[13],
         )
 
     def _load_session(self, session_id: str, *, for_update: bool = False) -> Session:
         suffix = " FOR UPDATE" if for_update else ""
         with self.db.cursor() as cursor:
             cursor.execute(
-                "SELECT session_id,app_id,workspace_id,owner_subject,messages,last_seq,row_version,summary,summary_through_seq,summary_version,state,state_version "
+                "SELECT session_id,app_id,workspace_id,owner_subject,messages,last_seq,row_version,summary,summary_through_seq,summary_version,state,state_version,summary_covered_from_seq,summary_source_digest "
                 f"FROM cache_sessions WHERE session_id=%s{suffix}", (session_id,),
             )
             row = cursor.fetchone()
         if not row:
             raise KeyError(session_id)
-        return self._row_to_session(row)
+        session = self._row_to_session(row)
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT seq,message_id,role,content FROM cache_messages WHERE session_id=%s ORDER BY seq", (session_id,))
+            stored = cursor.fetchall()
+        if stored:
+            session.messages = [{"seq": int(item[0]), "message_id": item[1], "role": item[2], "content": item[3]} for item in stored]
+        return session
 
     def _cache_session(self, session: Session) -> None:
         self.state_redis.setex(f"session:{session.session_id}", 3600, json.dumps(vars(session), ensure_ascii=False))
@@ -209,7 +337,10 @@ class EnterpriseCacheService:
             raise ConnectionError("SESSION_HISTORY_UNAVAILABLE")
         session = self._load_session(session_id, for_update=True)
         self._check_owner(session, message.owner_subject)
-        existing = next((item for item in session.messages if item["message_id"] == message.message_id), None)
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT content FROM cache_messages WHERE session_id=%s AND message_id=%s", (session_id, message.message_id))
+            existing_row = cursor.fetchone()
+        existing = {"content": existing_row[0]} if existing_row else next((item for item in session.messages if item["message_id"] == message.message_id), None)
         if existing:
             self.db.rollback()
             if existing["content"] != message.content:
@@ -221,14 +352,14 @@ class EnterpriseCacheService:
             raise RuntimeError("SESSION_CONFLICT")
         session.last_seq += 1
         session.row_version += 1
-        session.messages.append({"seq": session.last_seq, **message.model_dump(exclude={"expected_last_seq", "owner_subject"})})
         with self.db.cursor() as cursor:
             cursor.execute(
-                "UPDATE cache_sessions SET messages=%s,last_seq=%s,row_version=%s,updated_at=now() WHERE session_id=%s AND last_seq=%s",
-                (json.dumps(session.messages, ensure_ascii=False), session.last_seq, session.row_version, session_id, message.expected_last_seq),
+                "UPDATE cache_sessions SET last_seq=%s,row_version=%s,updated_at=now() WHERE session_id=%s AND last_seq=%s",
+                (session.last_seq, session.row_version, session_id, message.expected_last_seq),
             )
             if cursor.rowcount != 1:
                 self.db.rollback(); self.metrics["cas_conflict"] += 1; raise RuntimeError("SESSION_CONFLICT")
+            cursor.execute("INSERT INTO cache_messages(session_id,seq,message_id,role,content) VALUES(%s,%s,%s,%s,%s)", (session_id, session.last_seq, message.message_id, message.role, message.content))
         self.db.commit(); self._cache_session(session); return session
 
     def update_summary(self, session_id: str, update: SummaryUpdate) -> Session:
@@ -240,9 +371,9 @@ class EnterpriseCacheService:
             self.db.rollback(); self.metrics["cas_conflict"] += 1; raise RuntimeError("SUMMARY_CONFLICT")
         with self.db.cursor() as cursor:
             cursor.execute(
-                "UPDATE cache_sessions SET summary=%s,summary_through_seq=%s,summary_version=summary_version+1,row_version=row_version+1,updated_at=now() "
+                "UPDATE cache_sessions SET summary=%s,summary_through_seq=%s,summary_covered_from_seq=%s,summary_source_digest=%s,summary_version=summary_version+1,row_version=row_version+1,updated_at=now() "
                 "WHERE session_id=%s AND summary_version=%s",
-                (update.summary, update.through_seq, session_id, update.expected_summary_version),
+                (update.summary, update.through_seq, update.covered_from_seq, update.source_digest or hashlib.sha256(f"{session_id}:{update.covered_from_seq}:{update.through_seq}:{update.summary}".encode()).hexdigest(), session_id, update.expected_summary_version),
             )
             if cursor.rowcount != 1:
                 self.db.rollback(); self.metrics["cas_conflict"] += 1; raise RuntimeError("SUMMARY_CONFLICT")
@@ -277,9 +408,18 @@ class EnterpriseCacheService:
             if not request.allow_stateless:
                 raise ConnectionError("SESSION_HISTORY_UNAVAILABLE")
             return {"session_id": session_id, "context_degraded": True, "summary": None, "messages": [], "state": session.state, "state_version": session.state_version, "context_digest": "stateless"}
-        messages = [item for item in session.messages if int(item["seq"]) > session.summary_through_seq]
+        candidates = [item for item in session.messages if int(item["seq"]) > session.summary_through_seq]
+        used = len(session.summary or "") // 2
+        selected: list[dict[str, object]] = []
+        for item in reversed(candidates):
+            cost = max(1, len(str(item["content"])) // 2)
+            if selected and used + cost > request.token_budget:
+                break
+            selected.append(item)
+            used += cost
+        messages = list(reversed(selected))
         source = f"{session.summary}|{messages}|{session.state}|{session.summary_version}|{session.state_version}"
-        return {"session_id": session_id, "context_degraded": False, "summary": session.summary, "messages": messages, "state": session.state, "state_version": session.state_version, "context_digest": hashlib.sha256(source.encode()).hexdigest()}
+        return {"session_id": session_id, "context_degraded": False, "summary": session.summary, "summary_covered_from_seq": session.summary_covered_from_seq, "summary_through_seq": session.summary_through_seq, "summary_source_digest": session.summary_source_digest, "messages": messages, "truncated": len(messages) < len(candidates), "token_budget": request.token_budget, "state": session.state, "state_version": session.state_version, "context_digest": hashlib.sha256(source.encode()).hexdigest()}
 
     def invalidate(self, app_id: str, knowledge_version: str, event_id: str = "manual") -> int:
         with self.db.cursor() as cursor:
@@ -295,6 +435,39 @@ class EnterpriseCacheService:
         with self.db.cursor() as cursor:
             cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count) VALUES(%s,%s,%s,%s)", (event_id, app_id, knowledge_version, len(keys)))
         self.db.commit(); self.metrics["invalidated"] += len(keys); return len(keys)
+
+    def consume_version_event(self, event: KnowledgeVersionChanged) -> dict[str, object]:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT last_version_seq,active_version_id,namespace_version,reconciliation_required FROM cache_version_cursor WHERE consumer='llm-cache' AND kb_id=%s FOR UPDATE", (event.kb_id,))
+            row = cursor.fetchone()
+            if not row:
+                cursor.execute("INSERT INTO cache_version_cursor(consumer,kb_id,last_version_seq,active_version_id,namespace_version,reconciliation_required) VALUES('llm-cache',%s,%s,%s,1,FALSE)", (event.kb_id, event.previous_version_seq, event.version_id))
+                last_seq, _, namespace, _ = event.previous_version_seq, event.version_id, 1, False
+            else:
+                last_seq, _, namespace, _ = int(row[0]), row[1], int(row[2]), bool(row[3])
+            cursor.execute("SELECT status FROM cache_invalidation_events WHERE event_id=%s", (event.event_id,))
+            duplicate = cursor.fetchone()
+            if duplicate:
+                self.db.rollback()
+                return {"status": "duplicate", "last_version_seq": last_seq}
+            if event.version_seq <= last_seq:
+                cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,0,%s,%s,'stale')", (event.event_id, event.version_id, event.version_seq, event.payload_digest))
+                self.db.commit()
+                return {"status": "stale", "last_version_seq": last_seq}
+            if event.previous_version_seq != last_seq or event.version_seq != last_seq + 1:
+                cursor.execute("UPDATE cache_version_cursor SET reconciliation_required=TRUE,updated_at=now() WHERE consumer='llm-cache' AND kb_id=%s", (event.kb_id,))
+                cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,0,%s,%s,'gap')", (event.event_id, event.version_id, event.version_seq, event.payload_digest))
+                self.db.commit()
+                return {"status": "gap", "last_version_seq": last_seq, "received_version_seq": event.version_seq}
+            cursor.execute("UPDATE cache_version_cursor SET last_version_seq=%s,active_version_id=%s,namespace_version=%s,reconciliation_required=FALSE,updated_at=now() WHERE consumer='llm-cache' AND kb_id=%s", (event.version_seq, event.version_id, namespace + 1, event.kb_id))
+            cursor.execute("INSERT INTO cache_invalidation_events(event_id,app_id,knowledge_version,invalidated_count,version_seq,payload_digest,status) VALUES(%s,'ops-rag',%s,0,%s,%s,'applied')", (event.event_id, event.version_id, event.version_seq, event.payload_digest))
+        self.db.commit()
+        return {"status": "applied", "last_version_seq": event.version_seq, "active_version_id": event.version_id, "namespace_version": namespace + 1}
+
+    def stream_status(self) -> dict[str, object]:
+        groups = self.state_redis.xinfo_groups("llm:writeback")
+        group = next((item for item in groups if item.get("name") == "cache-writers"), {})
+        return {"pending": int(group.get("pending", 0)), "lag": int(group.get("lag", 0) or 0), "dlq": int(self.state_redis.xlen("llm:writeback:dlq"))}
 
     def cache_entry_count(self) -> int:
         return sum(1 for _ in self.cache_redis.scan_iter("cache:exact:*"))

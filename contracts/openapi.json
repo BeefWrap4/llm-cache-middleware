@@ -462,6 +462,66 @@
         }
       }
     },
+    "/internal/v1/knowledge-version-events": {
+      "post": {
+        "summary": "Consume Knowledge Version",
+        "operationId": "consume_knowledge_version_internal_v1_knowledge_version_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeVersionChanged"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Consume Knowledge Version Internal V1 Knowledge Version Events Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/writeback/status": {
+      "get": {
+        "summary": "Writeback Status",
+        "operationId": "writeback_status_api_v1_writeback_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Writeback Status Api V1 Writeback Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/cache-availability": {
       "put": {
         "summary": "Availability",
@@ -596,6 +656,16 @@
             "title": "App Id",
             "default": "ops-rag"
           },
+          "tenant_id": {
+            "type": "string",
+            "title": "Tenant Id",
+            "default": "enterprise"
+          },
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "default": "network-ops"
+          },
           "workspace_id": {
             "type": "string",
             "title": "Workspace Id",
@@ -605,6 +675,11 @@
             "type": "string",
             "title": "Subject Scope",
             "default": "role:ops"
+          },
+          "rbac_summary": {
+            "type": "string",
+            "title": "Rbac Summary",
+            "default": "ops"
           },
           "context_mode": {
             "type": "string",
@@ -632,25 +707,81 @@
             "title": "Llm Model",
             "default": "Qwen2.5-VL-3B-Instruct"
           },
+          "llm_revision": {
+            "type": "string",
+            "title": "Llm Revision",
+            "default": "local-pinned"
+          },
+          "llm_params_digest": {
+            "type": "string",
+            "title": "Llm Params Digest",
+            "default": "deterministic-v1"
+          },
           "embedding_model": {
             "type": "string",
             "title": "Embedding Model",
             "default": "BAAI/bge-m3"
+          },
+          "embedding_revision": {
+            "type": "string",
+            "title": "Embedding Revision",
+            "default": "local-pinned"
           },
           "embedding_dimension": {
             "type": "integer",
             "title": "Embedding Dimension",
             "default": 1024
           },
+          "embedding_normalization": {
+            "type": "string",
+            "enum": [
+              "l2",
+              "none"
+            ],
+            "title": "Embedding Normalization",
+            "default": "l2"
+          },
+          "distance_metric": {
+            "type": "string",
+            "enum": [
+              "cosine",
+              "ip",
+              "l2"
+            ],
+            "title": "Distance Metric",
+            "default": "cosine"
+          },
           "knowledge_version": {
             "type": "string",
             "title": "Knowledge Version",
             "default": "kb-v1"
           },
+          "knowledge_version_seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Knowledge Version Seq",
+            "default": 1
+          },
           "response_format": {
             "type": "string",
             "title": "Response Format",
             "default": "text"
+          },
+          "output_schema_digest": {
+            "type": "string",
+            "title": "Output Schema Digest",
+            "default": "text-v1"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version",
+            "default": "policy-v1"
+          },
+          "namespace_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Namespace Version",
+            "default": 1
           }
         },
         "type": "object",
@@ -717,6 +848,56 @@
           "knowledge_version"
         ],
         "title": "InvalidateRequest"
+      },
+      "KnowledgeVersionChanged": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "index_activate",
+              "document_withdraw",
+              "acl_change"
+            ],
+            "title": "Event Type"
+          },
+          "kb_id": {
+            "type": "string",
+            "title": "Kb Id"
+          },
+          "previous_version_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Previous Version Seq"
+          },
+          "version_seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version Seq"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "payload_digest": {
+            "type": "string",
+            "title": "Payload Digest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_id",
+          "event_type",
+          "kb_id",
+          "previous_version_seq",
+          "version_seq",
+          "version_id",
+          "payload_digest"
+        ],
+        "title": "KnowledgeVersionChanged"
       },
       "LookupRequest": {
         "properties": {
@@ -912,6 +1093,23 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Summary Version"
+          },
+          "covered_from_seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Covered From Seq",
+            "default": 1
+          },
+          "source_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Digest"
           }
         },
         "type": "object",

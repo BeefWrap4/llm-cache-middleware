@@ -18,7 +18,7 @@ $headers = @{ Authorization = "Bearer $($identitySession.access_token)" }
 $suffix = [guid]::NewGuid().ToString("N")
 $key = "deploy-" + $suffix
 $context = @{
-    app_id = "deployment-check"
+    app_id = "ops-rag"
     workspace_id = "demo"
     subject_scope = "forged-client-scope"
     context_mode = "context_free"
@@ -27,17 +27,22 @@ $context = @{
     llm_model = "Qwen2.5-VL-3B-Instruct"
     embedding_model = "BAAI/bge-m3"
     embedding_dimension = 1024
-    knowledge_version = "deploy-$suffix"
+    knowledge_version = "kb-v1"
     response_format = "text"
 }
 $write = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "http://localhost:3102/api/v1/cache/write" `
     -Headers $headers `
     -ContentType "application/json" `
     -Body (@{ query = "How should a base station outage alarm be handled?"; answer = "Inspect transmission, power, and correlated alarms."; context = $context; idempotency_key = $key } | ConvertTo-Json -Depth 6)
-$lookup = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/cache/lookup" `
-    -Headers $headers `
-    -ContentType "application/json" `
-    -Body (@{ query = "How should a base station outage alarm be handled?"; context = $context } | ConvertTo-Json -Depth 6)
+$lookup = $null
+for ($attempt = 1; $attempt -le 30; $attempt++) {
+    $lookup = Invoke-RestMethod -Method Post -Uri "http://localhost:3102/api/v1/cache/lookup" `
+        -Headers $headers `
+        -ContentType "application/json" `
+        -Body (@{ query = "How should a base station outage alarm be handled?"; context = $context } | ConvertTo-Json -Depth 6)
+    if ($lookup.status -eq "exact_hit") { break }
+    Start-Sleep -Milliseconds 250
+}
 
 if ($frontend.StatusCode -ne 200 -or $health.status -ne "ready" -or $write.StatusCode -ne 202 -or $lookup.status -ne "exact_hit") {
     throw "Cache deployment smoke test failed"
@@ -116,7 +121,9 @@ if ($Enterprise) {
     $unauthorizedStatus = 0
     try { Invoke-RestMethod "http://localhost:8102/api/v1/metrics" | Out-Null } catch { $unauthorizedStatus = [int]$_.Exception.Response.StatusCode }
     if ($message.last_seq -ne 1 -or $casStatus -ne 409 -or $invalidated.invalidated -lt 2 -or
-        $guestLookup.status -ne "miss" -or $unauthorizedStatus -ne 401) { throw "PostgreSQL session, identity or invalidation validation failed" }
+        $guestLookup.status -ne "miss" -or $unauthorizedStatus -ne 401) {
+        throw "PostgreSQL session, identity or invalidation validation failed: last_seq=$($message.last_seq), cas=$casStatus, invalidated=$($invalidated.invalidated), guest=$($guestLookup.status), unauth=$unauthorizedStatus"
+    }
     $result.enterprise = [ordered]@{
         cache_redis = $cacheRedis
         state_redis = $stateRedis

@@ -10,6 +10,7 @@ services:
       ENTERPRISE_MODEL_GATEWAY_URL: ${ENTERPRISE_MODEL_GATEWAY_URL:-http://host.docker.internal:8201}
       ENTERPRISE_MODEL_GATEWAY_TOKEN: ${ENTERPRISE_MODEL_GATEWAY_TOKEN:-}
       SEMANTIC_SIMILARITY_THRESHOLD: "0.82"
+      SCHEMA_MIGRATION_MODE: check
       IAM_ISSUER_URL: http://localhost:8180/realms/baseops
       IAM_BACKCHANNEL_URL: http://host.docker.internal:8180/realms/baseops
       IDENTITY_AUDIENCE: cache-backend
@@ -22,11 +23,19 @@ services:
       redis-cache: {condition: service_healthy}
       redis-state: {condition: service_healthy}
       postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
     healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8102/health/ready')"], interval: 15s, timeout: 10s, retries: 30, start_period: 30s}
   frontend:
     build: ./frontend
     ports: ["3102:80"]
     depends_on: {backend: {condition: service_healthy}}
+  migrate:
+    build: {context: ., dockerfile: backend/Dockerfile}
+    command: ["python", "-m", "app.migrations", "upgrade"]
+    environment:
+      POSTGRES_DSN: postgresql://postgres:cache@postgres:5432/cache
+    depends_on:
+      postgres: {condition: service_healthy}
   writeback-worker:
     build: {context: ., dockerfile: backend/Dockerfile}
     command: ["python", "-m", "app.worker"]
@@ -36,11 +45,13 @@ services:
       POSTGRES_DSN: postgresql://postgres:cache@postgres:5432/cache
       MODEL_GATEWAY_URL: http://host.docker.internal:8201
       SEMANTIC_SIMILARITY_THRESHOLD: "0.82"
+      SCHEMA_MIGRATION_MODE: check
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       redis-cache: {condition: service_healthy}
       redis-state: {condition: service_healthy}
       postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
   redis-cache:
     image: redis:8.8-alpine@sha256:8096655e437712b07503796fb64d81359256cfcff0ab29d95a7da72863786efb
     command: ["redis-server", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]

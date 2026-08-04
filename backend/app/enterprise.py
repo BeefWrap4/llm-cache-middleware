@@ -15,6 +15,7 @@ from redisvl.query.filter import Tag
 from redisvl.utils.vectorize import CustomTextVectorizer
 
 from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, KnowledgeVersionReconcile, MessageAppend, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
+from .migrations import apply_postgres_migrations
 from .service import Session, fingerprint
 
 
@@ -32,7 +33,7 @@ class EnterpriseCacheService:
         self.history_available = True
         self.state_available = True
         self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "shadow_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated", "quota_denied")}
-        self._migrate()
+        apply_postgres_migrations(self.db, check_only=os.getenv("SCHEMA_MIGRATION_MODE", "apply") == "check")
         try:
             self.state_redis.xgroup_create("llm:writeback", "cache-writers", id="0", mkstream=True)
         except redis.ResponseError as error:

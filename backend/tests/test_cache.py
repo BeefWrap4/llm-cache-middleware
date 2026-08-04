@@ -201,3 +201,11 @@ def test_project_policy_enforces_cache_mode_quota_and_audit() -> None:
     assert denied_mode.status_code == 403 and denied_mode.json()["detail"]["code"] == "CACHE_MODE_NOT_ALLOWED"
     audit = client.get(f'/api/v1/projects/{created["project_id"]}/audit').json()
     assert {item["action"] for item in audit} == {"created", "policy_updated"}
+
+
+def test_prometheus_metrics_expose_request_and_duration_counters() -> None:
+    client.get("/health/live")
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "baseops_http_requests_total" in response.text
+    assert 'service="llm-cache-middleware"' in response.text

@@ -5,6 +5,17 @@
     "version": "0.2.0"
   },
   "paths": {
+    "/metrics": {
+      "get": {
+        "summary": "Prometheus Metrics",
+        "operationId": "prometheus_metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/health/live": {
       "get": {
         "summary": "Live",

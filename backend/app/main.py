@@ -13,12 +13,14 @@ from fastapi.responses import JSONResponse, Response
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
 from .model_gateway import ConversationGateway, DeterministicModelGateway, UpstreamModelGateway
 from .models import AvailabilityUpdate, ContextRequest, DlqReplayRequest, InvalidateRequest, KnowledgeVersionChanged, KnowledgeVersionReconcile, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectAuditView, ProjectCreate, ProjectPolicyUpdate, ProjectPolicyView, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .observability import HttpObservability
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
 service: Any = CacheService() if PROFILE == "local" else None
 identity_client = EnterpriseIdentityClient() if PROFILE == "enterprise" and os.getenv("IAM_ISSUER_URL") else None
 conversation_gateway: Any = ConversationGateway(service, DeterministicModelGateway()) if PROFILE == "local" else None
+http_observability = HttpObservability("llm-cache-middleware")
 
 
 @asynccontextmanager
@@ -42,6 +44,7 @@ app.add_middleware(CORSMiddleware, allow_origins=[item.strip() for item in os.ge
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
+    started = http_observability.started()
     trace_id = request.headers.get("x-trace-id", "").lower()
     request.state.trace_id = trace_id if re.fullmatch(r"[a-f0-9]{32}", trace_id) else uuid.uuid4().hex
     request.state.request_id = request.headers.get("x-request-id") or f"req_{uuid.uuid4().hex[:20]}"
@@ -56,9 +59,15 @@ async def authenticate(request: Request, call_next):
                 content={"detail": {"code": error.code, "retryable": error.retryable, "identity_source": "keycloak-oidc"}},
             )
     response = await call_next(request)
+    http_observability.observe(method=request.method, path=request.url.path, status=response.status_code, started=started, trace_id=request.state.trace_id, request_id=request.state.request_id)
     response.headers["x-trace-id"] = request.state.trace_id
     response.headers["x-request-id"] = request.state.request_id
     return response
+
+
+@app.get("/metrics", response_class=Response)
+def prometheus_metrics() -> Response:
+    return Response(http_observability.prometheus(), media_type="text/plain; version=0.0.4")
 
 
 def trusted_identity(request: Request) -> TrustedIdentity | None:

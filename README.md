@@ -65,6 +65,12 @@ uv run python scripts/run_load_test.py --requests 300 --concurrency 20
 
 控制台为 `http://localhost:3102`，API 为 `http://localhost:8102`。固定集评测入口为 `uv run python scripts/run_evaluation.py`；本机负载结果保存到 `reports/load_test_latest.json`。
 
+## 生产运行基线
+
+- PostgreSQL 使用 `migrations/postgres/` 的有序、带 SHA256 校验迁移；Compose 先运行一次性 `migrate`，API 与 Worker 仅做版本检查，发现缺失或历史 SQL 被改写时拒绝启动。
+- `/metrics` 输出 Prometheus 指标，应用日志为包含 trace/request id、状态码与耗时的 JSON；根仓库 OpenTelemetry Collector 统一抓取三个项目。
+- CI 执行测试、前端构建、Secret 扫描、npm 高危漏洞审计、PR 依赖审查，并为后端镜像生成 SBOM/Provenance attestation。
+
 ## 证据边界
 
 固定近义句用于验证精确/语义命中、隔离和失效机制，不代表企业业务命中率或成本节省。Keycloak 为本地可运行身份基座，但未连接真实企业目录；单机 Compose 不代表 Redis/PostgreSQL 高可用和正式容量。上游组件与改造边界见 [UPSTREAM.md](UPSTREAM.md)。

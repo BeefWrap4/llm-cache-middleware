@@ -14,7 +14,7 @@ from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.query.filter import Tag
 from redisvl.utils.vectorize import CustomTextVectorizer
 
-from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, KnowledgeVersionChanged, MessageAppend, ProjectCreate, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 from .service import Session, fingerprint
 
 
@@ -99,6 +99,19 @@ class EnterpriseCacheService:
                   payload JSONB NOT NULL, fingerprint TEXT, attempt INTEGER NOT NULL DEFAULT 0,
                   error_code TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
+                CREATE TABLE IF NOT EXISTS cache_projects(
+                  project_id TEXT PRIMARY KEY, name TEXT NOT NULL, app_id TEXT NOT NULL,
+                  owner TEXT NOT NULL, environment TEXT NOT NULL, workspace_id TEXT NOT NULL,
+                  policy_version TEXT NOT NULL DEFAULT 'policy-v1', knowledge_version TEXT NOT NULL DEFAULT 'kb-v1',
+                  enabled BOOLEAN NOT NULL DEFAULT TRUE, row_version BIGINT NOT NULL DEFAULT 1,
+                  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                  UNIQUE(workspace_id,app_id)
+                );
+                CREATE TABLE IF NOT EXISTS cache_project_audit(
+                  audit_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+                  actor_subject TEXT NOT NULL, action TEXT NOT NULL, before_state JSONB,
+                  after_state JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
                 """
             )
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS version_seq BIGINT")
@@ -106,7 +119,78 @@ class EnterpriseCacheService:
             cursor.execute("ALTER TABLE cache_invalidation_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'applied'")
             cursor.execute("INSERT INTO cache_policies(app_id) VALUES('ops-rag') ON CONFLICT(app_id) DO NOTHING")
             cursor.execute("INSERT INTO cache_version_cursor(consumer,kb_id,last_version_seq,active_version_id,namespace_version) VALUES('llm-cache','basestation-ops',1,'kb-v1',1) ON CONFLICT(consumer,kb_id) DO NOTHING")
+            cursor.execute("INSERT INTO cache_projects(project_id,name,app_id,owner,environment,workspace_id,knowledge_version) VALUES('project_rag','基站运维知识库','ops-rag','网络运维平台组','生产','demo','kb-v1') ON CONFLICT(workspace_id,app_id) DO NOTHING")
+            cursor.execute("INSERT INTO cache_projects(project_id,name,app_id,owner,environment,workspace_id,knowledge_version) VALUES('project_agent','基站问题定位 Agent','ops-agent','智能运维应用组','生产','demo','tools-v1') ON CONFLICT(workspace_id,app_id) DO NOTHING")
         self.db.commit()
+
+    @staticmethod
+    def _project(row: tuple[Any, ...]) -> ProjectView:
+        return ProjectView(
+            project_id=row[0], name=row[1], app_id=row[2], owner=row[3], environment=row[4],
+            workspace_id=row[5], policy_version=row[6], knowledge_version=row[7], enabled=bool(row[8]),
+            row_version=int(row[9]), created_at=row[10], updated_at=row[11],
+        )
+
+    def list_projects(self, workspace_id: str) -> list[ProjectView]:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT project_id,name,app_id,owner,environment,workspace_id,policy_version,knowledge_version,enabled,row_version,created_at,updated_at FROM cache_projects WHERE workspace_id=%s ORDER BY created_at", (workspace_id,))
+            return [self._project(row) for row in cursor.fetchall()]
+
+    def create_project(self, request: ProjectCreate, workspace_id: str, actor: str) -> ProjectView:
+        project_id = f"project_{uuid.uuid4().hex[:12]}"
+        with self.db.cursor() as cursor:
+            try:
+                cursor.execute(
+                    "INSERT INTO cache_projects(project_id,name,app_id,owner,environment,workspace_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING project_id,name,app_id,owner,environment,workspace_id,policy_version,knowledge_version,enabled,row_version,created_at,updated_at",
+                    (project_id, request.name, request.app_id, request.owner, request.environment, workspace_id),
+                )
+                project = self._project(cursor.fetchone())
+                cursor.execute("INSERT INTO cache_policies(app_id) VALUES(%s) ON CONFLICT(app_id) DO NOTHING", (request.app_id,))
+                cursor.execute("INSERT INTO cache_project_audit(audit_id,project_id,workspace_id,actor_subject,action,after_state) VALUES(%s,%s,%s,%s,'created',%s)", (f"audit_{uuid.uuid4().hex[:16]}", project_id, workspace_id, actor, json.dumps(project.model_dump(mode="json"), ensure_ascii=False)))
+                self.db.commit()
+                return project
+            except psycopg.errors.UniqueViolation as error:
+                self.db.rollback()
+                raise ValueError("APP_ID_CONFLICT") from error
+
+    def update_project(self, project_id: str, request: ProjectUpdate, workspace_id: str, actor: str) -> ProjectView:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT project_id,name,app_id,owner,environment,workspace_id,policy_version,knowledge_version,enabled,row_version,created_at,updated_at FROM cache_projects WHERE project_id=%s AND workspace_id=%s FOR UPDATE", (project_id, workspace_id))
+            row = cursor.fetchone()
+            if not row:
+                self.db.rollback()
+                raise KeyError(project_id)
+            before = self._project(row)
+            if before.row_version != request.expected_row_version:
+                self.db.rollback()
+                raise RuntimeError("PROJECT_VERSION_CONFLICT")
+            values = {
+                "name": request.name if request.name is not None else before.name,
+                "owner": request.owner if request.owner is not None else before.owner,
+                "environment": request.environment if request.environment is not None else before.environment,
+                "enabled": request.enabled if request.enabled is not None else before.enabled,
+                "knowledge_version": request.knowledge_version if request.knowledge_version is not None else before.knowledge_version,
+            }
+            cursor.execute(
+                "UPDATE cache_projects SET name=%s,owner=%s,environment=%s,enabled=%s,knowledge_version=%s,row_version=row_version+1,updated_at=now() WHERE project_id=%s AND workspace_id=%s AND row_version=%s RETURNING project_id,name,app_id,owner,environment,workspace_id,policy_version,knowledge_version,enabled,row_version,created_at,updated_at",
+                (values["name"], values["owner"], values["environment"], values["enabled"], values["knowledge_version"], project_id, workspace_id, request.expected_row_version),
+            )
+            row = cursor.fetchone()
+            if not row:
+                self.db.rollback()
+                raise RuntimeError("PROJECT_VERSION_CONFLICT")
+            project = self._project(row)
+            cursor.execute("INSERT INTO cache_project_audit(audit_id,project_id,workspace_id,actor_subject,action,before_state,after_state) VALUES(%s,%s,%s,%s,'updated',%s,%s)", (f"audit_{uuid.uuid4().hex[:16]}", project_id, workspace_id, actor, json.dumps(before.model_dump(mode="json"), ensure_ascii=False), json.dumps(project.model_dump(mode="json"), ensure_ascii=False)))
+        self.db.commit()
+        return project
+
+    def get_project_by_app(self, app_id: str, workspace_id: str) -> ProjectView:
+        with self.db.cursor() as cursor:
+            cursor.execute("SELECT project_id,name,app_id,owner,environment,workspace_id,policy_version,knowledge_version,enabled,row_version,created_at,updated_at FROM cache_projects WHERE app_id=%s AND workspace_id=%s", (app_id, workspace_id))
+            row = cursor.fetchone()
+        if not row:
+            raise KeyError(app_id)
+        return self._project(row)
 
     def _embedding_uncached(self, text: str) -> list[float]:
         response = self.client.post(f"{self.model_url}/v1/embeddings", json={"texts": [text], "input_type": "query"})
@@ -161,7 +245,7 @@ class EnterpriseCacheService:
             row = cursor.fetchone()
         return bool(row and row[0] and context.context_mode in list(row[1]))
 
-    def lookup(self, query: str, context: CacheContext):
+    def lookup(self, query: str, context: CacheContext, *, allow_semantic: bool = True):
         from .models import LookupResponse
 
         try:
@@ -180,6 +264,9 @@ class EnterpriseCacheService:
         if exact:
             self.metrics["exact_hit"] += 1
             return LookupResponse(status="exact_hit", answer=json.loads(exact)["answer"], fingerprint=key, similarity=1.0)
+        if not allow_semantic:
+            self.metrics["miss"] += 1
+            return LookupResponse(status="miss", fingerprint=key)
         vector = self._embedding(query, context)
         hits = self.semantic.check(
             prompt=query,

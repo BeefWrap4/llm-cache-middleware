@@ -6,9 +6,10 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import re
 
-from .models import CacheContext, ContextRequest, LookupResponse, MessageAppend, StateUpdate, SummaryUpdate, WriteRequest
+from .models import CacheContext, ContextRequest, LookupResponse, MessageAppend, ProjectCreate, ProjectUpdate, ProjectView, StateUpdate, SummaryUpdate, WriteRequest
 
 
 def vectorize(text: str, dimension: int) -> tuple[float, ...]:
@@ -83,12 +84,53 @@ class CacheService:
         self.writeback: list[dict[str, object]] = []
         self.dlq: list[dict[str, object]] = []
         self.sessions: dict[str, Session] = {}
+        now = datetime.now(UTC)
+        self.projects: dict[str, ProjectView] = {
+            "project_rag": ProjectView(project_id="project_rag", name="基站运维知识库", app_id="ops-rag", owner="网络运维平台组", environment="生产", workspace_id="demo", policy_version="policy-v1", knowledge_version="kb-v1", enabled=True, row_version=1, created_at=now, updated_at=now),
+            "project_agent": ProjectView(project_id="project_agent", name="基站问题定位 Agent", app_id="ops-agent", owner="智能运维应用组", environment="生产", workspace_id="demo", policy_version="policy-v1", knowledge_version="tools-v1", enabled=True, row_version=1, created_at=now, updated_at=now),
+        }
         self.lock = threading.RLock()
         self.metrics = {key: 0 for key in ("exact_hit", "semantic_hit", "miss", "bypass", "error", "writes", "cas_conflict", "history_degraded", "state_blocked", "invalidated")}
         self.semantic_threshold = 0.82
         self.cache_available = True
         self.history_available = True
         self.state_available = True
+
+    def list_projects(self, workspace_id: str) -> list[ProjectView]:
+        return sorted((item for item in self.projects.values() if item.workspace_id == workspace_id), key=lambda item: item.created_at)
+
+    def create_project(self, request: ProjectCreate, workspace_id: str, actor: str) -> ProjectView:
+        del actor
+        with self.lock:
+            if any(item.workspace_id == workspace_id and item.app_id == request.app_id for item in self.projects.values()):
+                raise ValueError("APP_ID_CONFLICT")
+            now = datetime.now(UTC)
+            project = ProjectView(
+                project_id=f"project_{uuid.uuid4().hex[:12]}", workspace_id=workspace_id,
+                policy_version="policy-v1", knowledge_version="kb-v1", enabled=True,
+                row_version=1, created_at=now, updated_at=now, **request.model_dump(),
+            )
+            self.projects[project.project_id] = project
+            return project
+
+    def update_project(self, project_id: str, request: ProjectUpdate, workspace_id: str, actor: str) -> ProjectView:
+        del actor
+        with self.lock:
+            project = self.projects.get(project_id)
+            if project is None or project.workspace_id != workspace_id:
+                raise KeyError(project_id)
+            if project.row_version != request.expected_row_version:
+                raise RuntimeError("PROJECT_VERSION_CONFLICT")
+            changes = request.model_dump(exclude={"expected_row_version"}, exclude_none=True)
+            updated = project.model_copy(update=changes | {"row_version": project.row_version + 1, "updated_at": datetime.now(UTC)})
+            self.projects[project_id] = updated
+            return updated
+
+    def get_project_by_app(self, app_id: str, workspace_id: str) -> ProjectView:
+        project = next((item for item in self.projects.values() if item.app_id == app_id and item.workspace_id == workspace_id), None)
+        if project is None:
+            raise KeyError(app_id)
+        return project
 
     def _embedding(self, text: str, context: CacheContext) -> tuple[float, ...]:
         key = hashlib.sha256(f"{context.embedding_model}|{context.embedding_revision}|{context.embedding_dimension}|{context.embedding_normalization}|query|{text}".encode()).hexdigest()
@@ -118,7 +160,7 @@ class CacheService:
             b.output_schema_digest, b.policy_version, b.namespace_version,
         )
 
-    def lookup(self, query: str, context: CacheContext) -> LookupResponse:
+    def lookup(self, query: str, context: CacheContext, *, allow_semantic: bool = True) -> LookupResponse:
         key = fingerprint(query, context)
         if not self.cache_available:
             self.metrics["error"] += 1
@@ -131,6 +173,9 @@ class CacheService:
             if entry and entry.expires_at > time.time():
                 self.metrics["exact_hit"] += 1
                 return LookupResponse(status="exact_hit", answer=entry.answer, fingerprint=key, similarity=1.0)
+            if not allow_semantic:
+                self.metrics["miss"] += 1
+                return LookupResponse(status="miss", fingerprint=key)
             candidate: tuple[float, CacheEntry] | None = None
             query_vector = self._embedding(query, context)
             for item in self.entries.values():

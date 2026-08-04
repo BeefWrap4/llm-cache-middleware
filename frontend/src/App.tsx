@@ -2,8 +2,8 @@ import {FormEvent, useEffect, useMemo, useState} from 'react'
 import './auth.css'
 import {api, ensureSession, logout} from './api'
 import {Icon, type IconName} from './icons'
-import {createProject, loadProjects, saveProjects} from './projectStore'
-import type {Identity, IntegrationProject, LookupResult, Metrics, View} from './types'
+import {loadProjects} from './projectStore'
+import type {ApiProject, Identity, IntegrationProject, LookupResult, Metrics, View} from './types'
 
 const navigation: {id: View; label: string; icon: IconName}[] = [
   {id: 'projects', label: '接入项目', icon: 'apps'},
@@ -14,6 +14,10 @@ const navigation: {id: View; label: string; icon: IconName}[] = [
 ]
 
 type StreamStatus = {pending?: number; dlq?: number; lag?: number; [key: string]: unknown}
+
+function fromApi(project: ApiProject): IntegrationProject {
+  return {id:project.project_id,name:project.name,appId:project.app_id,owner:project.owner,environment:project.environment,policyVersion:project.policy_version,knowledgeVersion:project.knowledge_version,enabled:project.enabled,createdAt:project.created_at,checkedAt:project.updated_at,rowVersion:project.row_version}
+}
 
 export function App() {
   const [view, setView] = useState<View>('projects')
@@ -42,13 +46,14 @@ export function App() {
     const sessionPromise = ensureSession()
     const metricsPromise = api('/api/v1/metrics').then(response => response.json())
     const streamsPromise = api('/api/v1/writeback/status').then(response => response.json()).catch(() => null)
-    const [session, latestMetrics, streams] = await Promise.all([sessionPromise, metricsPromise, streamsPromise])
+    const projectsPromise = api('/api/v1/projects').then(response => response.json() as Promise<ApiProject[]>).then(items => items.map(fromApi))
+    const [session, latestMetrics, streams, latestProjects] = await Promise.all([sessionPromise, metricsPromise, streamsPromise, projectsPromise])
     setIdentity(session.identity); setMetrics(latestMetrics); setStreamStatus(streams)
-    setProjects(items => items.map(item => ({...item, checkedAt: new Date().toISOString()})))
+    setProjects(latestProjects)
+    if (!latestProjects.some(item => item.id === selectedId) && latestProjects[0]) setSelectedId(latestProjects[0].id)
   }
 
   useEffect(() => { void refresh().catch(caught => setError(String(caught.message ?? caught))) }, [])
-  useEffect(() => { saveProjects(projects) }, [projects])
 
   const execute = async (work: () => Promise<void>) => {
     setBusy(true); setError(''); setNotice('')
@@ -75,15 +80,15 @@ export function App() {
     await refresh(); setNotice(`${selected.appId} 的测试答案已进入异步写回队列。`)
   })
 
-  const toggleProject = (project: IntegrationProject) => {
-    setProjects(items => items.map(item => item.id === project.id ? {...item, enabled: !item.enabled, checkedAt: new Date().toISOString()} : item))
-    setNotice(`${project.name} 已${project.enabled ? '暂停' : '启用'}缓存接入。`)
-  }
+  const toggleProject = (project: IntegrationProject) => void execute(async () => {
+    await api(`/api/v1/projects/${project.id}`, {method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({expected_row_version:project.rowVersion,enabled:!project.enabled})})
+    await refresh(); setNotice(`${project.name} 已${project.enabled ? '暂停' : '启用'}缓存接入。`)
+  })
 
-  const addProject = (input: Pick<IntegrationProject, 'name'|'appId'|'owner'|'environment'>) => {
-    const project = createProject(input)
-    setProjects(items => [project, ...items]); setSelectedId(project.id); setShowCreate(false); setNotice(`${project.name} 已加入项目目录。`)
-  }
+  const addProject = (input: Pick<IntegrationProject, 'name'|'appId'|'owner'|'environment'>) => void execute(async () => {
+    const body = await api('/api/v1/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:input.name,app_id:input.appId,owner:input.owner,environment:input.environment})}).then(response=>response.json() as Promise<ApiProject>)
+    await refresh(); setSelectedId(body.project_id); setShowCreate(false); setNotice(`${body.name} 已写入服务端项目目录。`)
+  })
 
   const toggleCacheAvailability = () => void execute(async () => {
     await api(`/api/v1/admin/cache-availability?available=${!metrics?.cache_available}`, {method: 'PUT'})

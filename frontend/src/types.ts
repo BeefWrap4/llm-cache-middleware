@@ -31,4 +31,19 @@ export type IntegrationProject = {
   enabled: boolean
   createdAt: string
   checkedAt: string
+  rowVersion: number
+}
+
+export type ApiProject = {
+  project_id: string
+  name: string
+  app_id: string
+  owner: string
+  environment: IntegrationProject['environment']
+  policy_version: string
+  knowledge_version: string
+  enabled: boolean
+  row_version: number
+  created_at: string
+  updated_at: string
 }

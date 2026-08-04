@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,7 @@ class CacheContext(BaseModel):
 class LookupRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2_000)
     context: CacheContext = Field(default_factory=CacheContext)
+    allow_semantic: bool = True
 
 
 class LookupResponse(BaseModel):
@@ -115,3 +117,91 @@ class CachePolicyUpdate(BaseModel):
     exact_ttl_seconds: int = Field(default=600, ge=1, le=86_400)
     semantic_threshold: float = Field(default=0.82, ge=0.0, le=1.0)
     policy_version: str = "policy-v1"
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    app_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{1,63}$")
+    owner: str = Field(min_length=2, max_length=120)
+    environment: Literal["生产", "预发", "测试"] = "测试"
+
+
+class ProjectUpdate(BaseModel):
+    expected_row_version: int = Field(ge=1)
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    owner: str | None = Field(default=None, min_length=2, max_length=120)
+    environment: Literal["生产", "预发", "测试"] | None = None
+    enabled: bool | None = None
+    knowledge_version: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class ProjectView(BaseModel):
+    project_id: str
+    name: str
+    app_id: str
+    owner: str
+    environment: Literal["生产", "预发", "测试"]
+    workspace_id: str
+    policy_version: str
+    knowledge_version: str
+    enabled: bool
+    row_version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ModelMessage(BaseModel):
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str = Field(max_length=200_000)
+    name: str | None = None
+    tool_call_id: str | None = None
+
+
+class ModelCachePolicy(BaseModel):
+    mode: Literal["off", "exact", "exact_and_semantic", "shadow"] = "off"
+    fail_mode: Literal["open", "closed"] = "open"
+    policy_version: str = "cache-policy-v1"
+    knowledge_version: str | None = None
+    knowledge_version_seq: int | None = Field(default=None, ge=1)
+    context_digest: str | None = None
+    semantic_threshold: float | None = Field(default=None, ge=0, le=1)
+    ttl_seconds: int | None = Field(default=None, ge=1, le=2_592_000)
+
+
+class ModelAccessRequest(BaseModel):
+    schema_version: Literal["model-access.v1"] = "model-access.v1"
+    request_id: str
+    trace_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    app_id: str
+    workspace_id: str
+    model_alias: str
+    prompt_revision: str
+    output_contract_version: str
+    messages: list[ModelMessage] = Field(min_length=1, max_length=200)
+    tools: list[dict] = Field(default_factory=list, max_length=128)
+    temperature: float = Field(default=0, ge=0, le=2)
+    max_output_tokens: int = Field(default=1024, ge=1, le=32768)
+    stream: bool = False
+    timeout_ms: int = Field(default=60_000, ge=100, le=600_000)
+    cache_policy: ModelCachePolicy = Field(default_factory=ModelCachePolicy)
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class ModelUsage(BaseModel):
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
+class ModelAccessResponse(BaseModel):
+    schema_version: Literal["model-access.v1"] = "model-access.v1"
+    request_id: str
+    trace_id: str
+    model_alias: str
+    model_revision: str
+    finish_reason: Literal["stop", "length", "tool_calls", "content_filter", "error"]
+    content: str | None = None
+    tool_calls: list[dict] = Field(default_factory=list)
+    cache_status: Literal["off", "exact_hit", "semantic_hit", "miss", "bypass", "shadow_hit", "error"]
+    usage: ModelUsage
+    latency_ms: float = Field(ge=0)
+    error: dict | None = None

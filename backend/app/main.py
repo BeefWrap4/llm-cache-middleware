@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -9,20 +11,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .identity import EnterpriseIdentityClient, IdentityError, TrustedIdentity
-from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
+from .model_gateway import ConversationGateway, DeterministicModelGateway, UpstreamModelGateway
+from .models import AvailabilityUpdate, ContextRequest, InvalidateRequest, KnowledgeVersionChanged, LookupRequest, LookupResponse, MessageAppend, ModelAccessRequest, ModelAccessResponse, ProjectCreate, ProjectUpdate, ProjectView, SessionCreate, StateUpdate, SummaryUpdate, WriteRequest
 from .service import CacheService
 
 PROFILE = os.getenv("APP_PROFILE", "local")
 service: Any = CacheService() if PROFILE == "local" else None
 identity_client = EnterpriseIdentityClient() if PROFILE == "enterprise" and os.getenv("IAM_ISSUER_URL") else None
+conversation_gateway: Any = ConversationGateway(service, DeterministicModelGateway()) if PROFILE == "local" else None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global service
+    global service, conversation_gateway
     if PROFILE == "enterprise":
         from .enterprise import EnterpriseCacheService
         service = EnterpriseCacheService()
+    upstream = UpstreamModelGateway() if PROFILE == "enterprise" else DeterministicModelGateway()
+    conversation_gateway = ConversationGateway(service, upstream)
     try:
         yield
     finally:
@@ -31,11 +37,14 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="LLM Cache Middleware", version="0.2.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3102", "http://localhost:5172"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=[item.strip() for item in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3102,http://localhost:5172").split(",") if item.strip()], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
+    trace_id = request.headers.get("x-trace-id", "").lower()
+    request.state.trace_id = trace_id if re.fullmatch(r"[a-f0-9]{32}", trace_id) else uuid.uuid4().hex
+    request.state.request_id = request.headers.get("x-request-id") or f"req_{uuid.uuid4().hex[:20]}"
     public_paths = {"/api/v1/auth/config"}
     protected = request.url.path.startswith("/api/v1/") and request.url.path not in public_paths
     if identity_client is not None and protected:
@@ -46,7 +55,10 @@ async def authenticate(request: Request, call_next):
                 status_code=error.status_code,
                 content={"detail": {"code": error.code, "retryable": error.retryable, "identity_source": "keycloak-oidc"}},
             )
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers["x-trace-id"] = request.state.trace_id
+    response.headers["x-request-id"] = request.state.request_id
+    return response
 
 
 def trusted_identity(request: Request) -> TrustedIdentity | None:
@@ -94,6 +106,11 @@ def embedding_entries() -> int:
     return service.embedding_entry_count() if PROFILE == "enterprise" else len(service.embedding_cache)
 
 
+def identity_scope(request: Request) -> tuple[str, str]:
+    identity = trusted_identity(request)
+    return (identity.workspace_id, identity.subject_id) if identity else ("demo", "local-user")
+
+
 @app.get("/health/live")
 def live() -> dict[str, str]: return {"status": "ok"}
 
@@ -126,9 +143,60 @@ def auth_me(request: Request) -> dict[str, Any]:
     return identity.model_dump() | {"audience": os.getenv("IDENTITY_AUDIENCE", "local"), "provider": "keycloak"}
 
 
+@app.get("/api/v1/projects", response_model=list[ProjectView])
+def list_projects(request: Request) -> list[ProjectView]:
+    workspace_id, _ = identity_scope(request)
+    return service.list_projects(workspace_id)
+
+
+@app.post("/api/v1/projects", response_model=ProjectView, status_code=201)
+def create_project(project: ProjectCreate, request: Request) -> ProjectView:
+    require_role(request, {"ops", "admin"})
+    workspace_id, actor = identity_scope(request)
+    try:
+        return service.create_project(project, workspace_id, actor)
+    except ValueError as error:
+        raise HTTPException(409, {"code": str(error)}) from error
+
+
+@app.patch("/api/v1/projects/{project_id}", response_model=ProjectView)
+def update_project(project_id: str, update: ProjectUpdate, request: Request) -> ProjectView:
+    require_role(request, {"ops", "admin"})
+    workspace_id, actor = identity_scope(request)
+    try:
+        return service.update_project(project_id, update, workspace_id, actor)
+    except KeyError:
+        raise HTTPException(404, {"code": "PROJECT_NOT_FOUND"}) from None
+    except RuntimeError as error:
+        raise HTTPException(409, {"code": str(error)}) from error
+
+
 @app.post("/api/v1/cache/lookup", response_model=LookupResponse)
 def lookup(request: LookupRequest, http_request: Request) -> LookupResponse:
-    return service.lookup(request.query, effective_context(http_request, request.context))
+    return service.lookup(request.query, effective_context(http_request, request.context), allow_semantic=request.allow_semantic)
+
+
+@app.post("/api/v1/model/invoke", response_model=ModelAccessResponse)
+def invoke_model(model_request: ModelAccessRequest, request: Request) -> ModelAccessResponse:
+    supplied_trace = request.headers.get("x-trace-id")
+    supplied_request = request.headers.get("x-request-id")
+    if supplied_trace and supplied_trace.lower() != model_request.trace_id:
+        raise HTTPException(400, {"code": "TRACE_ID_MISMATCH"})
+    if supplied_request and supplied_request != model_request.request_id:
+        raise HTTPException(400, {"code": "REQUEST_ID_MISMATCH"})
+    request.state.trace_id = model_request.trace_id
+    request.state.request_id = model_request.request_id
+    identity = trusted_identity(request)
+    if identity is None:
+        identity = TrustedIdentity(subject_id="local-user", workspace_id="demo", roles=["ops"], clearance=3, claim_version="local", expires_at=4_102_444_800, service=False)
+    try:
+        return conversation_gateway.invoke(model_request, identity)
+    except KeyError:
+        raise HTTPException(404, {"code": "PROJECT_NOT_REGISTERED"}) from None
+    except PermissionError as error:
+        raise HTTPException(403, {"code": str(error)}) from error
+    except (ConnectionError, RuntimeError) as error:
+        raise HTTPException(503, {"code": str(error)}) from error
 
 
 @app.post("/api/v1/cache/write", status_code=202)

@@ -7,6 +7,8 @@ services:
       REDIS_STATE_URL: redis://redis-state:6379/0
       POSTGRES_DSN: postgresql://postgres:cache@postgres:5432/cache
       MODEL_GATEWAY_URL: http://host.docker.internal:8201
+      ENTERPRISE_MODEL_GATEWAY_URL: ${ENTERPRISE_MODEL_GATEWAY_URL:-http://host.docker.internal:8201}
+      ENTERPRISE_MODEL_GATEWAY_TOKEN: ${ENTERPRISE_MODEL_GATEWAY_TOKEN:-}
       SEMANTIC_SIMILARITY_THRESHOLD: "0.82"
       IAM_ISSUER_URL: http://localhost:8180/realms/baseops
       IAM_BACKCHANNEL_URL: http://host.docker.internal:8180/realms/baseops

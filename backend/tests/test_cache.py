@@ -113,3 +113,41 @@ def test_knowledge_version_consumer_detects_gap_and_is_idempotent() -> None:
     assert first["status"]=="applied"
     assert duplicate["status"]=="duplicate"
     assert gap["status"]=="gap" and gap["last_version_seq"]==2
+
+
+def test_project_control_plane_is_server_side_and_uses_cas() -> None:
+    created = client.post('/api/v1/projects', json={"name":"告警归因助手","app_id":"alarm-assistant","owner":"智能运维组","environment":"测试"})
+    assert created.status_code == 201
+    project = created.json()
+    assert project["workspace_id"] == "demo" and project["row_version"] == 1
+    listed = client.get('/api/v1/projects').json()
+    assert any(item["project_id"] == project["project_id"] for item in listed)
+    updated = client.patch(f'/api/v1/projects/{project["project_id"]}', json={"expected_row_version":1,"enabled":False})
+    assert updated.status_code == 200 and updated.json()["row_version"] == 2 and updated.json()["enabled"] is False
+    stale = client.patch(f'/api/v1/projects/{project["project_id"]}', json={"expected_row_version":1,"enabled":True})
+    assert stale.status_code == 409
+
+
+def test_conversation_gateway_uses_optional_cache_and_fail_open() -> None:
+    request = {
+        "request_id":"model-request-1", "trace_id":"0123456789abcdef0123456789abcdef",
+        "app_id":"ops-rag", "workspace_id":"demo", "model_alias":"ops-reasoning",
+        "prompt_revision":"rag-v1", "output_contract_version":"text-v1",
+        "messages":[{"role":"user","content":"定位风扇告警"}], "stream":False,
+        "timeout_ms":30000, "cache_policy":{"mode":"exact","fail_mode":"open","policy_version":"policy-v1"}
+    }
+    first = client.post('/api/v1/model/invoke', json=request)
+    assert first.status_code == 200 and first.json()["model_revision"] == "contract-fixture-v1"
+    second = client.post('/api/v1/model/invoke', json={**request,"request_id":"model-request-2"})
+    assert second.status_code == 200 and second.json()["cache_status"] == "exact_hit"
+    service.cache_available = False
+    fallback = client.post('/api/v1/model/invoke', json={**request,"request_id":"model-request-3"})
+    assert fallback.status_code == 200 and fallback.json()["model_revision"] == "contract-fixture-v1"
+    service.cache_available = True
+    mismatch = client.post(
+        "/api/v1/model/invoke",
+        headers={"x-trace-id": "f" * 32},
+        json={**request, "request_id": "model-request-4"},
+    )
+    assert mismatch.status_code == 400
+    assert mismatch.json()["detail"]["code"] == "TRACE_ID_MISMATCH"
